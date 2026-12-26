@@ -39,7 +39,7 @@ export type StreamEvent =
   | { type: 'delta'; text: string }
   | { type: 'tool_call'; callId: string; name: string; arguments: string }
   | { type: 'completed'; text: string; requestId?: string }
-  | { type: 'failed'; code: string; message: string; requestId?: string }
+  | { type: 'failed'; code: string; message: string; param?: string; detail?: string; requestId?: string }
   | { type: 'incomplete'; reason: string };
 
 export type Recovery =
@@ -56,6 +56,8 @@ export interface ProviderError {
   code?: string;
   param?: string;
   message: string;
+  /** 서버 오류 메시지를 마스킹·절단한 요약(민감정보 제거). 표시용이며 판단 로직에 쓰지 않는다. */
+  detail?: string;
   requestId?: string;
   recovery: Recovery;
   /** 다른 과금 경로로의 자동 폴백은 어떤 경우에도 허용하지 않는다. */

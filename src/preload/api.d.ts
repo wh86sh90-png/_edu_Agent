@@ -8,6 +8,7 @@ export interface LabApi {
   signIn(): Promise<IpcOutcome<RunOutput>>;
   signOut(): Promise<IpcOutcome<RunOutput>>;
   run(kind: RunKind): Promise<IpcOutcome<RunOutput>>;
+  selectModel(slug: string): Promise<IpcOutcome<{ available: string[]; selected: string | null }>>;
 }
 
 declare global {

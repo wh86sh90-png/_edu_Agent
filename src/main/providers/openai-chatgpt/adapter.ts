@@ -1,6 +1,7 @@
 import type { SessionSummary } from '../../../shared/types';
 import { LiveNotAllowedError } from '../../live/gate';
 import { NetworkPolicyError, type FetchLike } from '../../net/http';
+import { InferenceBudgetError } from '../../net/inferenceBudget';
 import type { SafeLogger } from '../../security/logger';
 import { maskEmail } from '../../security/redactor';
 import type { SecureStore } from '../../security/secureStore';
@@ -306,6 +307,9 @@ export class OpenAIChatGPTProvider implements ModelProvider {
       return { ...base, message: e.message, recovery: 'RELOGIN' };
     }
     if (e instanceof TemporaryRefreshError) return { ...base, message: e.message, recovery: 'BACKOFF' };
+    if (e instanceof InferenceBudgetError) {
+      return { ...base, code: `inference_budget_${e.kind}`, message: e.message, recovery: 'NONE' };
+    }
     if (e instanceof LiveNotAllowedError || e instanceof NetworkPolicyError) {
       return { ...base, message: e.message, recovery: 'NONE' };
     }

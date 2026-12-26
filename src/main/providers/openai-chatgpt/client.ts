@@ -103,7 +103,14 @@ export async function* streamResponse(
       terminal = true;
       const err = (ev.response as { error?: { code?: string; param?: string; message?: string } } | undefined)?.error;
       const n = normalizeOpenAIError({ ...(err ? { errorObject: err } : {}), ...(requestId ? { requestId } : {}) });
-      yield { type: 'failed', code: n.code ?? 'unknown_error', message: n.message, ...(requestId ? { requestId } : {}) };
+      yield {
+        type: 'failed',
+        code: n.code ?? 'unknown_error',
+        message: n.message,
+        ...(n.param ? { param: n.param } : {}),
+        ...(n.detail ? { detail: n.detail } : {}),
+        ...(requestId ? { requestId } : {}),
+      };
       return;
     } else if (type === 'response.incomplete') {
       terminal = true;
@@ -112,8 +119,15 @@ export async function* streamResponse(
       return;
     } else if (type === 'error') {
       terminal = true;
-      const code = typeof ev.code === 'string' ? ev.code : undefined;
-      yield { type: 'failed', code: code ?? 'stream_error', message: '스트림 오류 이벤트', ...(requestId ? { requestId } : {}) };
+      const n = normalizeOpenAIError({ errorObject: ev as { code?: string; param?: string; message?: string }, ...(requestId ? { requestId } : {}) });
+      yield {
+        type: 'failed',
+        code: n.code ?? 'stream_error',
+        message: '스트림 오류 이벤트',
+        ...(n.param ? { param: n.param } : {}),
+        ...(n.detail ? { detail: n.detail } : {}),
+        ...(requestId ? { requestId } : {}),
+      };
       return;
     }
   }

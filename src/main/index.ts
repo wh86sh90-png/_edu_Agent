@@ -4,6 +4,7 @@ import { registerIpc } from './ipc';
 import { LabRunner } from './lab/runner';
 import { ResultStore } from './lab/results';
 import { createGuardedFetch } from './net/http';
+import { InferenceBudget } from './net/inferenceBudget';
 import { OpenAIChatGPTProvider } from './providers/openai-chatgpt/adapter';
 import { OPENAI_REMOTE_HOSTS } from './providers/openai-chatgpt/config';
 import { ElectronSafeStorageEncryptor } from './security/electronEncryptor';
@@ -53,7 +54,8 @@ async function main(): Promise<void> {
   const userData = app.getPath('userData');
   const encryptor = new ElectronSafeStorageEncryptor();
   const store = new SecureStore(join(userData, 'credentials'), encryptor);
-  const fetchFn = createGuardedFetch({ allowedRemoteHosts: OPENAI_REMOTE_HOSTS });
+  const budget = new InferenceBudget(join(userData, 'lab', 'inference-budget.json'));
+  const fetchFn = createGuardedFetch({ allowedRemoteHosts: OPENAI_REMOTE_HOSTS, inferenceBudget: budget });
   const provider = new OpenAIChatGPTProvider({
     store,
     hostIdFile: join(userData, 'chatgpt-host.json'),
@@ -68,6 +70,7 @@ async function main(): Promise<void> {
     results,
     evidence: 'LIVE',
     processStartedAt,
+    budget,
     ...(process.env.AI_LAB_MODEL ? { preferredModel: process.env.AI_LAB_MODEL } : {}),
   });
 
@@ -77,6 +80,7 @@ async function main(): Promise<void> {
     runner,
     results,
     store,
+    budget,
     log,
     platform: process.platform,
     secureBackend: () => encryptor.backend(),

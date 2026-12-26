@@ -4,12 +4,13 @@ import { ELIGIBILITY_MATRIX } from '../shared/eligibility';
 import { LAB_ITEMS } from '../shared/items';
 import type { SessionSummary } from '../shared/types';
 
-const RUNS: Array<{ kind: RunKind; label: string }> = [
+const RUNS: Array<{ kind: RunKind; label: string; inference?: boolean }> = [
   { kind: 'models', label: '2 모델 목록' },
-  { kind: 'text', label: '3 텍스트 추론' },
-  { kind: 'stream', label: '4 스트리밍' },
-  { kind: 'image', label: '5 이미지 분석' },
-  { kind: 'tools', label: '6 도구 호출' },
+  { kind: 'text', label: '3 텍스트 추론', inference: true },
+  { kind: 'stream', label: '4 스트리밍', inference: true },
+  { kind: 'image', label: '5 이미지 분석', inference: true },
+  { kind: 'tools', label: '6 도구 호출(변형 A)', inference: true },
+  { kind: 'tools_b', label: '6B 도구 호출(변형 B, A 거부 후에만)', inference: true },
   { kind: 'persistence', label: '7 재시작 후 세션 확인' },
   { kind: 'usage', label: '9 사용량 안내' },
 ];
@@ -45,6 +46,32 @@ export function App(): JSX.Element {
   };
 
   const live = env?.liveAllowed ?? false;
+  const inf = env?.inference;
+  const modelSelected = env?.models.selected ?? null;
+  const budgetOpen = (inf?.readable ?? false) && (inf?.remaining ?? 0) > 0;
+
+  const disabledReason = (kind: RunKind, inference: boolean | undefined): string => {
+    if (!live && kind !== 'usage') return '실제 계정 연동 잠금';
+    if (!inference) return '';
+    if (!inf?.readable) return '추론 호출 카운터를 읽지 못해 차단됨';
+    if (!budgetOpen) return '추론 호출 상한 도달';
+    if (!modelSelected) return '모델을 먼저 선택하세요';
+    if (kind === 'tools_b' && !env?.tools.variantBAvailable) return '변형 A 가 스키마 문제로 거부된 뒤에만 사용할 수 있습니다';
+    if (kind === 'tools' && env?.tools.variantARejected) return '변형 A 는 이미 거부되었습니다(6B 사용)';
+    return '';
+  };
+
+  const chooseModel = async (slug: string): Promise<void> => {
+    if (!slug) return;
+    setBusy(true);
+    try {
+      const r = await window.lab.selectModel(slug);
+      setMessage(r.ok ? `선택된 모델: ${r.value.selected ?? ''}` : `실패: ${r.error}`);
+    } finally {
+      setBusy(false);
+      await refresh();
+    }
+  };
 
   return (
     <main>
@@ -83,13 +110,35 @@ export function App(): JSX.Element {
         <p>
           세션: {session?.connected ? `연결됨 (${session.accountLabel ?? ''}, 플랜 사용 권한 ${session.planUsageEnabled ? '있음' : '없음'})` : '연결 안 됨'}
         </p>
+        <p id="inference-counter">
+          추론 호출: 사용 {inf?.used ?? '-'} / 상한 {inf?.limit ?? '-'} · 남은 {inf?.remaining ?? '-'}회
+          {inf?.extended ? ' (도구 스키마 거부로 상한 확장됨)' : ''}
+          {inf && !inf.readable ? ` · 카운터 오류로 추론 차단: ${inf.error ?? ''}` : ''}
+        </p>
+        <p id="model-picker">
+          모델:{' '}
+          <select
+            value={modelSelected ?? ''}
+            disabled={busy || (env?.models.available.length ?? 0) === 0}
+            onChange={(e) => void chooseModel(e.target.value)}
+          >
+            <option value="">(선택하세요)</option>
+            {(env?.models.available ?? []).map((m) => (
+              <option key={m} value={m}>{m}</option>
+            ))}
+          </select>{' '}
+          {modelSelected ? `선택됨: ${modelSelected}` : '모델을 직접 선택하기 전에는 추론이 차단됩니다.'}
+        </p>
         <div className="buttons">
           <button disabled={busy || !live} onClick={() => void act(() => window.lab.signIn())}>1 로그인(시스템 브라우저)</button>
-          {RUNS.map((r) => (
-            <button key={r.kind} disabled={busy || (!live && r.kind !== 'usage')} onClick={() => void act(() => window.lab.run(r.kind))}>
-              {r.label}
-            </button>
-          ))}
+          {RUNS.map((r) => {
+            const reason = disabledReason(r.kind, r.inference);
+            return (
+              <button key={r.kind} title={reason} disabled={busy || reason !== ''} onClick={() => void act(() => window.lab.run(r.kind))}>
+                {r.label}
+              </button>
+            );
+          })}
           <button disabled={busy} onClick={() => void act(() => window.lab.signOut())}>8 연결 해제</button>
         </div>
         {message && <pre className="message">{message}</pre>}

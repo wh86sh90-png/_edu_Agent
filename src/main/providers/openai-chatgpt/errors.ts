@@ -1,4 +1,20 @@
+import { redactString } from '../../security/redactor';
 import type { ProviderError, Recovery } from '../types';
+
+const PARAM_RE = /^[A-Za-z0-9_.[\]-]{1,80}$/;
+
+/** error.param 은 필드 경로만 허용한다(형식이 다르면 표시하지 않음). */
+export function safeParam(param: unknown): string | undefined {
+  return typeof param === 'string' && PARAM_RE.test(param) ? param : undefined;
+}
+
+/** 서버 메시지를 표시용으로 정리한다: 토큰/이메일 마스킹, 제어문자 제거, 160자 절단. */
+export function safeDetail(message: unknown): string | undefined {
+  if (typeof message !== 'string') return undefined;
+  const cleaned = redactString(message).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return undefined;
+  return cleaned.length > 160 ? `${cleaned.slice(0, 160)}…` : cleaned;
+}
 
 /**
  * ChatGPT plan 오류 분류. 출처: errors-and-recovery (확인일 2026-12-26).
@@ -65,13 +81,19 @@ export function normalizeOpenAIError(input: RawErrorInput): ProviderError {
       : undefined);
   const code = obj?.code;
   const known = code ? BY_CODE[code] : undefined;
-  const base = { fallbackAllowed: false as const, ...(input.requestId ? { requestId: input.requestId } : {}) };
+  const param = safeParam(obj?.param);
+  const detail = safeDetail(obj?.message);
+  const base = {
+    fallbackAllowed: false as const,
+    ...(input.requestId ? { requestId: input.requestId } : {}),
+    ...(detail ? { detail } : {}),
+  };
   if (known) {
     return {
       ...base,
       ...(input.status !== undefined ? { status: input.status } : {}),
       code: code as string,
-      ...(obj?.param ? { param: obj.param } : {}),
+      ...(param ? { param } : {}),
       message: known.message,
       recovery: known.recovery,
     };
@@ -82,6 +104,7 @@ export function normalizeOpenAIError(input: RawErrorInput): ProviderError {
       ...base,
       status: input.status as number,
       ...(code ? { code } : {}),
+      ...(param ? { param } : {}),
       message: byStatus.message,
       recovery: byStatus.recovery,
     };
@@ -90,7 +113,19 @@ export function normalizeOpenAIError(input: RawErrorInput): ProviderError {
     ...base,
     ...(input.status !== undefined ? { status: input.status } : {}),
     ...(code ? { code } : {}),
+    ...(param ? { param } : {}),
     message: '분류되지 않은 오류입니다. HTTP 상태와 요청 ID 를 보존했습니다.',
     recovery: input.status !== undefined && input.status >= 500 ? 'BACKOFF' : 'NONE',
   };
+}
+
+/** 화면 표시용 요약. 코드·상태·param·마스킹된 사유·요청 ID 만 포함한다(토큰, 계정 정보 없음). */
+export function describeProviderError(n: ProviderError): string {
+  const parts: string[] = [];
+  if (n.code) parts.push(`code=${n.code}`);
+  if (n.status !== undefined) parts.push(`HTTP ${n.status}`);
+  if (n.param) parts.push(`param=${n.param}`);
+  if (n.detail) parts.push(`사유=${n.detail}`);
+  if (n.requestId) parts.push(`요청 ID=${n.requestId}`);
+  return parts.length > 0 ? `${n.message} (${parts.join(', ')})` : n.message;
 }

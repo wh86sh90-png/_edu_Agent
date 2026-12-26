@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createGuardedFetch } from '../../src/main/net/http';
+import { InferenceBudget } from '../../src/main/net/inferenceBudget';
 import { OpenAIChatGPTProvider } from '../../src/main/providers/openai-chatgpt/adapter';
 import { OPENAI_REMOTE_HOSTS } from '../../src/main/providers/openai-chatgpt/config';
 import { SafeLogger } from '../../src/main/security/logger';
@@ -41,16 +42,22 @@ export interface Harness {
   cleanup(): Promise<void>;
   opened: string[];
   makeProvider(): OpenAIChatGPTProvider;
+  budget: InferenceBudget;
 }
 
-export async function makeHarness(mock: MockOpenAI, opts: { browserOpts?: Parameters<MockOpenAI['browser']>[1] } = {}): Promise<Harness> {
+export async function makeHarness(mock: MockOpenAI, opts: { browserOpts?: Parameters<MockOpenAI['browser']>[1]; countInference?: boolean } = {}): Promise<Harness> {
   const dir = await mkdtemp(join(tmpdir(), 'lab-'));
   const encryptor = new FakeEncryptor();
   const store = new SecureStore(join(dir, 'credentials'), encryptor);
   const log = new SafeLogger('test', { write: () => undefined });
   const now = { t: Date.now() };
   const opened: string[] = [];
-  const fetchFn = createGuardedFetch({ allowedRemoteHosts: OPENAI_REMOTE_HOSTS, liveAllowed: () => false });
+  const budget = new InferenceBudget(join(dir, 'lab', 'inference-budget.json'));
+  const fetchFn = createGuardedFetch({
+    allowedRemoteHosts: OPENAI_REMOTE_HOSTS,
+    liveAllowed: () => false,
+    ...(opts.countInference ? { inferenceBudget: budget } : {}),
+  });
   const makeProvider = () =>
     new OpenAIChatGPTProvider({
       store,
@@ -75,6 +82,7 @@ export async function makeHarness(mock: MockOpenAI, opts: { browserOpts?: Parame
     opened,
     provider: makeProvider(),
     makeProvider,
+    budget,
     cleanup: () => rm(dir, { recursive: true, force: true }),
   };
 }

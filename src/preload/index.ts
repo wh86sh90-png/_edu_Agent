@@ -9,4 +9,5 @@ contextBridge.exposeInMainWorld('lab', {
   signIn: () => ipcRenderer.invoke(IPC.signIn),
   signOut: () => ipcRenderer.invoke(IPC.signOut),
   run: (kind: RunKind) => ipcRenderer.invoke(IPC.run, kind),
+  selectModel: (slug: string) => ipcRenderer.invoke(IPC.selectModel, slug),
 });

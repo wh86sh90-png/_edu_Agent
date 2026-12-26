@@ -16,6 +16,7 @@ export type ResponsesScenario =
   | 'no_completed'
   | 'incomplete'
   | 'tool_call'
+  | 'tool_call_always'
   | 'image_echo'
   | 'stream_failed_usage_limit'
   | { status: number; body: unknown };
@@ -61,6 +62,8 @@ export class MockOpenAI {
     { slug: 'mock-hidden', display_name: 'Hidden', visibility: 'hide' },
   ];
   nextTokenError: { status: number; error: string } | null = null;
+  /** 'namespace' 변형(tools[].type=namespace)을 스키마 오류로 거부할지 */
+  rejectNamespaceTools = false;
   revokeStatus = 200;
   /** 폐기된 refresh 토큰에 연결된 access 토큰을 즉시 무효화할지 */
   revokeInvalidatesAccessTokens = true;
@@ -315,6 +318,11 @@ export class MockOpenAI {
       return this.json(res, 400, { error: { code: 'invalid_request', param: 'input', message: 'x' } });
     }
 
+    if (this.rejectNamespaceTools && Array.isArray(body.tools) && (body.tools as Array<{ type?: string }>).some((t) => t.type === 'namespace')) {
+      return this.json(res, 400, {
+        error: { code: 'subscription_sharing_unsupported_capability', param: 'tools[0].type', message: 'Unsupported tool type: namespace (contact a@b.example)' },
+      });
+    }
     const sc = this.scenario;
     if (typeof sc === 'object') return this.json(res, sc.status, sc.body);
 
@@ -338,6 +346,19 @@ export class MockOpenAI {
         const hasImage = JSON.stringify(input).includes('"input_image"');
         return this.sse(res, [delta(hasImage ? 'IMAGE-RECEIVED 빨강' : 'NO-IMAGE'), completed]);
       }
+      case 'tool_call_always':
+        return this.sse(res, [
+          {
+            type: 'response.output_item.done',
+            item: {
+              type: 'function_call',
+              call_id: 'call_loop',
+              name: 'get_training_progress',
+              arguments: JSON.stringify({ employee_id: 'EMP-0001', course_code: 'SAFETY-101' }),
+            },
+          },
+          completed,
+        ]);
       case 'tool_call': {
         const output = input.find((i) => i.type === 'function_call_output');
         if (!output) {

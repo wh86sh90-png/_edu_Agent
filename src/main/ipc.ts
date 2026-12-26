@@ -3,23 +3,26 @@ import { IPC, type IpcOutcome, type LabEnv, type ResultRow, type RunKind, type R
 import { LIVE_CONSENT_ENV, isLiveAllowed } from './live/gate';
 import type { LabRunner } from './lab/runner';
 import type { ResultStore } from './lab/results';
+import type { InferenceBudget } from './net/inferenceBudget';
 import type { OpenAIChatGPTProvider } from './providers/openai-chatgpt/adapter';
 import type { SecureStore } from './security/secureStore';
 import type { SafeLogger } from './security/logger';
 import type { SessionSummary } from '../shared/types';
+import { describeProviderError } from './providers/openai-chatgpt/errors';
 
 export interface IpcDeps {
   provider: OpenAIChatGPTProvider;
   runner: LabRunner;
   results: ResultStore;
   store: SecureStore;
+  budget: InferenceBudget;
   log: SafeLogger;
   platform: string;
   secureBackend: () => string;
   isAllowedSender: (e: IpcMainInvokeEvent) => boolean;
 }
 
-const RUN_KINDS: readonly RunKind[] = ['models', 'text', 'stream', 'image', 'tools', 'persistence', 'usage'];
+const RUN_KINDS: readonly RunKind[] = ['models', 'text', 'stream', 'image', 'tools', 'tools_b', 'persistence', 'usage'];
 
 /** renderer 로 나가는 값은 정규화된 요약뿐이다. 토큰/원문 이메일/예외 스택은 전달하지 않는다. */
 async function wrap<T>(d: IpcDeps, fn: () => Promise<T>): Promise<IpcOutcome<T>> {
@@ -28,7 +31,7 @@ async function wrap<T>(d: IpcDeps, fn: () => Promise<T>): Promise<IpcOutcome<T>>
   } catch (e) {
     const n = d.provider.normalizeError(e);
     d.log.warn('IPC 작업 실패', { code: n.code, recovery: n.recovery });
-    return { ok: false, error: n.message, recovery: n.recovery };
+    return { ok: false, error: describeProviderError(n), recovery: n.recovery };
   }
 }
 
@@ -57,7 +60,22 @@ export function registerIpc(d: IpcDeps): void {
       } catch {
         available = false;
       }
+      const b = await d.budget.status();
       return {
+        inference: {
+          readable: b.readable,
+          used: b.used,
+          limit: b.limit,
+          remaining: b.remaining,
+          extended: b.extended,
+          ...(b.error ? { error: b.error } : {}),
+        },
+        tools: {
+          variantARejected: b.rejectedToolVariants.includes('namespace'),
+          variantBRejected: b.rejectedToolVariants.includes('additional_tools'),
+          variantBAvailable: b.rejectedToolVariants.includes('namespace') && !b.rejectedToolVariants.includes('additional_tools'),
+        },
+        models: d.runner.getModelState(),
         platform: d.platform,
         liveAllowed: isLiveAllowed(),
         liveGateEnv: LIVE_CONSENT_ENV,
@@ -96,5 +114,9 @@ export function registerIpc(d: IpcDeps): void {
         return d.runner.run(kind as RunKind);
       }),
     ),
+  );
+  ipcMain.handle(
+    IPC.selectModel,
+    guard((_e, slug: unknown) => wrap(d, () => Promise.resolve(d.runner.selectModel(slug)))),
   );
 }
