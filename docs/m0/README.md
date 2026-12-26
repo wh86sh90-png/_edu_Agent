@@ -13,4 +13,6 @@
 | 07 | [OpenAI 적격성 확인 초안](./07-OpenAI-적격성확인-초안.md) | 신청서·서면 문의 초안(미제출), 사용자 할 일 | 2 |
 | 08 | [실계정 예상 사용량](./08-실계정-로그인-예상사용량.md) | 추론 합계 상한(5/7회), 사용량 추정, 동의 범위 | 2 |
 
+> **현재 상태(2026-12-26):** ChatGPT 구독(OAuth) 실계정 실측은 **보류**이며 게이트는 기본 비활성이다. PoC 는 공식 API Key 기반으로 별도 PR(PR #2 위에 스택)에서 진행한다. 구독 연동 코드·테스트·문서는 삭제하지 않고 `src/main/providers/openai-chatgpt/` 별도 모듈로 보존한다(분리 현황은 02 문서 12.7).
+
 판정 용어: ALLOWED_BY_DOC / CONDITIONAL / WRITTEN_CONFIRMATION_REQUIRED / BLOCKED / NOT_TESTED. PASS/FAIL 은 실측 또는 모의 시험 결과에만 쓰며 증거 등급(MOCK/LIVE)을 병기한다.
