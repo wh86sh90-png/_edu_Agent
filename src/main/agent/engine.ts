@@ -72,6 +72,10 @@ export class AgentEngine {
   private abort: AbortController | null = null;
   private cancelReason: 'stop' | 'pause' | 'timeout' | 'takeover' | null = null;
   private scenarioId: string | undefined;
+  /** 사용자가 로그인 승인을 거부하면, 판정용 자동 재로그인으로 우회하지 않는다. */
+  private loginRejected = false;
+  private taskStartedAt = 0;
+  private taskTimer: ReturnType<typeof setTimeout> | null = null;
   /** 일시정지·제어권 인수 중에는 늦은 승인 처리가 RUNNING 으로 되돌리지 못하게 한다. */
   private suppressRun = false;
   /** 도구 실행과 판정 재조회가 같은 브라우저를 동시에 쓰지 않게 직렬화한다. */
@@ -129,6 +133,7 @@ export class AgentEngine {
     this.stopRequested = false;
     this.suppressRun = false;
     this.cancelReason = null;
+    this.loginRejected = false;
     this.lastDownloads = [];
     await this.d.history.put(this.current);
     this.running = true;
@@ -149,6 +154,7 @@ export class AgentEngine {
     this.stopRequested = false;
     this.suppressRun = false;
     this.cancelReason = null;
+    this.loginRejected = false;
     this.running = true;
     // 멱등성: 이전 실행에서 이미 처리된 상태 변경이 있는지 LMS 에서 먼저 확인한다.
     const verdict = await this.verifyGoal(t.goal).catch(() => null);
@@ -255,7 +261,38 @@ export class AgentEngine {
   }
 
   private blockedByControl(): boolean {
-    return this.stopRequested || this.suppressRun || this.cancelReason === 'timeout' || this.current?.status === 'PAUSED' || this.current?.status === 'USER_CONTROL';
+    return this.stopRequested || this.suppressRun || this.taskTimedOut() || this.current?.status === 'PAUSED' || this.current?.status === 'USER_CONTROL';
+  }
+
+  private taskTimedOut(): boolean {
+    if (this.cancelReason === 'timeout') return true;
+    if (!this.taskStartedAt) return false;
+    return ((this.d.now ?? Date.now)() - this.taskStartedAt) > this.limits.taskTimeoutMs;
+  }
+
+  private tripTimeout(): void {
+    if (!this.running || this.cancelReason === 'timeout') return;
+    this.cancelReason = 'timeout';
+    this.abort?.abort();
+    this.d.engine.clearStateGrant();
+    this.pending?.resolve(false);
+    this.pauseWaiters.splice(0).forEach((r) => r());
+    void this.d.engine.interrupt();
+  }
+
+  private armTaskTimer(): void {
+    this.clearTaskTimer();
+    const remain = this.limits.taskTimeoutMs - ((this.d.now ?? Date.now)() - this.taskStartedAt);
+    this.taskTimer = setTimeout(() => this.tripTimeout(), Math.max(1, remain));
+  }
+
+  private clearTaskTimer(): void {
+    if (this.taskTimer) clearTimeout(this.taskTimer);
+    this.taskTimer = null;
+  }
+
+  private remainingTaskMs(): number {
+    return Math.max(1, this.limits.taskTimeoutMs - ((this.d.now ?? Date.now)() - this.taskStartedAt));
   }
 
   /** 승인/거부. 승인 ID 가 현재 대기 중인 것과 다르면 거부한다. */
@@ -268,24 +305,24 @@ export class AgentEngine {
   }
 
   private async waitIfPaused(): Promise<void> {
-    while (!this.stopRequested && (this.current?.status === 'PAUSED' || this.current?.status === 'USER_CONTROL')) {
+    while (!this.stopRequested && !this.taskTimedOut() && (this.current?.status === 'PAUSED' || this.current?.status === 'USER_CONTROL')) {
       await new Promise<void>((r) => this.pauseWaiters.push(r));
     }
   }
 
   private async loop(): Promise<void> {
     const task = this.current as TaskRecord;
-    const started = (this.d.now ?? Date.now)();
+    this.taskStartedAt = (this.d.now ?? Date.now)();
+    this.armTaskTimer();
+    const started = this.taskStartedAt;
     const turns: ApiTurn[] = [{ role: 'user', text: `${SYSTEM_RULES}\n\n사용자 요청:\n${task.request}` }];
     let failures = 0;
     try {
       while (!this.stopRequested) {
         await this.waitIfPaused();
         if (this.stopRequested) break;
-        if (((this.d.now ?? Date.now)() - started) > this.limits.taskTimeoutMs) {
-          this.cancelReason = 'timeout';
-          this.abort?.abort();
-          await this.d.engine.interrupt();
+        if (this.taskTimedOut() || ((this.d.now ?? Date.now)() - started) > this.limits.taskTimeoutMs) {
+          this.tripTimeout();
           await this.finishAfterCheck('BUDGET_EXHAUSTED', '작업 시간 상한에 도달했습니다');
           return;
         }
@@ -298,12 +335,8 @@ export class AgentEngine {
         let completed: { text: string; toolCalls: ApiToolCall[]; providerState: unknown } | null = null;
         let failure = '';
         this.abort = new AbortController();
-        const remain = this.limits.taskTimeoutMs - ((this.d.now ?? Date.now)() - started);
-        const timer = setTimeout(() => {
-          this.cancelReason = 'timeout';
-          this.abort?.abort();
-          void this.d.engine.interrupt();
-        }, Math.max(1, remain));
+        const remain = this.remainingTaskMs();
+        const timer = setTimeout(() => this.tripTimeout(), remain);
         try {
           for await (const ev of this.d.client.stream({ model: this.d.model, turns, tools: this.toolSchemas(), maxOutputTokens: 800, signal: this.abort.signal })) {
             if (this.abort.signal.aborted) break;
@@ -349,6 +382,10 @@ export class AgentEngine {
           }
           task.toolCalls += 1;
           const out = await this.executeCall(call);
+          if (this.taskTimedOut()) {
+            await this.finishAfterCheck('BUDGET_EXHAUSTED', '작업 시간 상한에 도달했습니다');
+            return;
+          }
           turns.push({ role: 'tool', callId: call.callId, name: call.name, output: JSON.stringify(out.body) });
           failures = out.ok ? 0 : failures + 1;
           if (failures >= this.limits.maxConsecutiveFailures) {
@@ -364,6 +401,7 @@ export class AgentEngine {
     } catch (e) {
       await this.setStatus('FAILED', e instanceof Error ? e.message : '알 수 없는 오류');
     } finally {
+      this.clearTaskTimer();
       await this.d.engine.close().catch(() => undefined);
     }
   }
@@ -406,6 +444,7 @@ export class AgentEngine {
     };
     await this.waitIfPaused();
     if (this.stopRequested) return fail('작업이 중단되었습니다');
+    if (this.taskTimedOut()) return fail('작업 시간 상한에 도달했습니다');
     if (this.blockedByControl()) return fail('작업이 일시정지되었거나 제어권이 넘어갔습니다');
 
     const tool = this.tools.get(call.name);
@@ -460,7 +499,7 @@ export class AgentEngine {
           if (this.blockedByControl()) throw new Error('작업이 멈추어 도구를 실행하지 않았습니다');
           return tool.run(v.value, this.ctx());
         }),
-        this.limits.toolTimeoutMs,
+        Math.min(this.limits.toolTimeoutMs, this.remainingTaskMs()),
       );
       if (outcome.download) this.lastDownloads.push(outcome.download);
       await this.d.history.event({ taskId: task.id, type: 'tool', summary: outcome.summary });
@@ -510,7 +549,11 @@ export class AgentEngine {
         requestedAt: new Date().toISOString(),
         resolve: (approved) => {
           void this.d.history.event({ taskId: task.id, type: 'approval', summary: `${approved ? '승인' : '거부'}: ${subject.action} / 대상 ${subject.target}` });
-          const held = task.status === 'PAUSED' || task.status === 'USER_CONTROL' || this.stopRequested || this.suppressRun;
+          if (subject.action === '로그인') {
+            const userRejected = !approved && !this.stopRequested && this.cancelReason !== 'timeout' && this.cancelReason !== 'pause' && this.cancelReason !== 'takeover';
+            this.loginRejected = userRejected;
+          }
+          const held = task.status === 'PAUSED' || task.status === 'USER_CONTROL' || this.stopRequested || this.suppressRun || this.taskTimedOut();
           void this.setStatus(held ? task.status : 'RUNNING');
           resolve(approved ? { approved: true, reason: '' } : { approved: false, reason: this.stopRequested ? '작업이 중단되었습니다' : '사용자가 승인하지 않았습니다' });
         },
@@ -537,9 +580,10 @@ export class AgentEngine {
       // 세션이 없으면 저장된 가상 계정으로 다시 로그인한다(앱이 수행).
       await this.d.engine.navigate('/my');
       if (/\/login/.test(this.d.engine.currentUrl())) {
+        if (this.loginRejected) return { ok: false, evidence: '로그인 승인이 거부되어 자동으로 다시 로그인하지 않았습니다' };
         const c = await this.d.credentials.load();
         if (!c) return { ok: false, evidence: '저장된 자격증명이 없어 확인할 수 없습니다' };
-        // 판정용 재로그인은 모델 요청이 아니라 앱이 수행한다.
+        // 판정용 재로그인은 모델 요청이 아니라 앱이 수행한다. 사용자가 로그인을 거부한 뒤에는 하지 않는다.
         this.d.engine.grantStateChange(`${this.d.engine.currentUrl()}|login`);
         const r = await this.d.engine.loginWith(c);
         if (!r.ok) return { ok: false, evidence: 'LMS 로그인에 실패해 확인할 수 없습니다' };

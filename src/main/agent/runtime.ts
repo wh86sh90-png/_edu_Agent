@@ -132,11 +132,12 @@ export class AgentRuntime {
 
   async startMock(id: unknown): Promise<void> {
     this.assertIdle();
-    if (id !== 'A' && id !== 'B' && id !== 'C' && id !== 'D' && id !== 'E') throw new Error('알 수 없는 시나리오');
-    if (!this.lms || !this.engine || !this.history) throw new Error('에이전트가 준비되지 않았습니다');
-    if (!(await this.credentials.saved())) throw new Error('가상 계정 자격증명을 먼저 저장하세요');
+    // 자격증명 조회는 비동기다. 조회 전에 잠가야 두 시작 요청이 동시에 통과하지 않는다.
     this.starting = true;
     try {
+      if (id !== 'A' && id !== 'B' && id !== 'C' && id !== 'D' && id !== 'E') throw new Error('알 수 없는 시나리오');
+      if (!this.lms || !this.engine || !this.history) throw new Error('에이전트가 준비되지 않았습니다');
+      if (!(await this.credentials.saved())) throw new Error('가상 계정 자격증명을 먼저 저장하세요');
       const scenario = SCENARIOS[id as ScenarioId];
       const agent = this.attach(new ScriptedModelClient(scenario.steps), 'scripted-mock');
       await agent.start(scenario.request, scenario.goal, scenario.id);
@@ -151,12 +152,13 @@ export class AgentRuntime {
    */
   async startLive(request: unknown, goal: unknown): Promise<void> {
     this.assertIdle();
-    if (!this.live?.allowed()) throw new Error(LIVE_REASON);
-    if (typeof request !== 'string') throw new Error('요청은 문자열이어야 합니다');
-    const parsed = parseGoal(goal);
-    if (!(await this.credentials.saved())) throw new Error('가상 계정 자격증명을 먼저 저장하세요');
+    // 자격증명 조회 전에 잠근다. 승인 게이트가 닫혀 있으면 키를 읽기 전에 거부한다.
     this.starting = true;
     try {
+      if (!this.live?.allowed()) throw new Error(LIVE_REASON);
+      if (typeof request !== 'string') throw new Error('요청은 문자열이어야 합니다');
+      const parsed = parseGoal(goal);
+      if (!(await this.credentials.saved())) throw new Error('가상 계정 자격증명을 먼저 저장하세요');
       const agent = this.attach(this.live.client(), this.live.model);
       await agent.start(request, parsed);
     } finally {

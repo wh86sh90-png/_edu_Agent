@@ -463,9 +463,20 @@ export class BrowserEngine {
     return rows.filter((r) => r.courseId);
   }
 
-  /** 참조 요소를 눌러 다운로드를 받는다. 허용 오리진의 PDF 만 저장한다. */
+  /** 이수증 링크만 눌러 다운로드한다. 신청 버튼 등 다른 요소는 클릭하지 않는다. 허용 오리진의 PDF 만 저장한다. */
   async download(ref: unknown): Promise<DownloadRecord> {
     const page = this.requireAgent();
+    const info = await this.describe(ref);
+    const href = info.href ?? '';
+    let certPath = '';
+    try {
+      certPath = new URL(href, page.url()).pathname;
+    } catch {
+      certPath = '';
+    }
+    if (info.role !== 'link' || !info.name.includes('이수증') || !/^\/certificate\/[A-Z]-\d{3}$/.test(certPath)) {
+      throw new BrowserEngineError('download_failed', '이수증 링크만 내려받을 수 있습니다');
+    }
     const { locator } = this.locatorFor(ref);
     await mkdir(this.o.downloadDir, { recursive: true });
     let dl: Download;

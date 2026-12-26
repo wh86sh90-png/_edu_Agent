@@ -78,6 +78,54 @@ describe('에이전트 통합 (MOCK, 실제 API 호출 없음)', () => {
     expect((await h.sc.state()).enrollments.some((e) => e.courseId === 'C-101')).toBe(false);
   });
 
+  it('로그인 승인을 거부하면 판정용 자동 재로그인으로 성공 처리하지 않는다', async () => {
+    h = await openHarness(SCENARIOS.B.steps);
+    await h.agent.start(SCENARIOS.B.request, SCENARIOS.B.goal);
+    await waitFor(() => h!.agent.status().pendingApproval?.subject.action === '로그인');
+    h.agent.decide(h.agent.status().pendingApproval!.id, false);
+    const status = await waitDone(h);
+    expect(status).not.toBe('SUCCEEDED');
+    expect(h.agent.status().task?.verdict?.ok).not.toBe(true);
+    expect(`${h.agent.status().task?.verdict?.evidence ?? ''} ${h.agent.status().task?.note ?? ''}`).toMatch(/로그인 승인/);
+  });
+
+  it('승인 대기 중에도 작업 시간 상한이 적용된다', async () => {
+    h = await openHarness(SCENARIOS.A.steps, { taskTimeoutMs: 1_200 });
+    await h.agent.start(SCENARIOS.A.request, SCENARIOS.A.goal);
+    await waitFor(() => h!.agent.status().pendingApproval?.subject.action === '로그인');
+    expect(await waitDone(h)).toBe('BUDGET_EXHAUSTED');
+    expect(h.agent.status().task?.note ?? '').toMatch(/시간 상한/);
+    expect((await h.sc.state()).enrollments.some((e) => e.courseId === 'C-101')).toBe(false);
+  });
+
+  it('도구 실행 중에도 작업 시간 상한이 적용된다', async () => {
+    h = await openHarness(
+      [
+        { calls: [{ name: 'browser_launch', arguments: {} }] },
+        { calls: [{ name: 'navigate', arguments: { path: '/courses' } }] },
+        { text: '끝' },
+      ],
+      { taskTimeoutMs: 1_500, toolTimeoutMs: 8_000 },
+    );
+    await h.sc.flags({ latencyMs: 4_000 });
+    await h.agent.start('로그인 화면으로 이동', { kind: 'none' });
+    expect(await waitDone(h)).toBe('BUDGET_EXHAUSTED');
+    expect(h.agent.status().task?.note ?? '').toMatch(/시간 상한/);
+  });
+
+  it('다운로드 도구로 수강 신청 버튼을 누르면 거부되고 신청되지 않는다', async () => {
+    h = await openHarness([]);
+    await h.engine.launch();
+    await h.engine.navigate('/login');
+    h.engine.grantStateChange(`${h.engine.currentUrl()}|login`);
+    expect((await h.engine.loginWith({ userId: 'EMP-0001', password: 'mock-lms-pass-0001' })).ok).toBe(true);
+    await h.engine.navigate('/courses/C-101');
+    const button = (await h.engine.snapshot()).elements.find((e) => e.role === 'button' && e.name.includes('수강 신청'));
+    expect(button).toBeTruthy();
+    await expect(h.engine.download(button!.ref)).rejects.toThrow(/이수증/);
+    expect((await h.sc.state()).enrollments.some((e) => e.courseId === 'C-101')).toBe(false);
+  });
+
   it('승인 화면에 대상과 작업 내용이 표시되고, 승인 후 화면이 바뀌면 승인을 무효화한다', async () => {
     h = await openHarness(SCENARIOS.A.steps);
     await h.agent.start(SCENARIOS.A.request, SCENARIOS.A.goal);

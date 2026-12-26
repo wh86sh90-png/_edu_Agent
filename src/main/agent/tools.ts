@@ -160,7 +160,7 @@ export function buildTools(): ToolDef[] {
     },
     {
       name: 'download',
-      description: '참조 ID 의 링크를 눌러 파일(PDF)을 내려받는다.',
+      description: '이수증 링크만 눌러 PDF 를 내려받는다. 수강 신청 버튼 등 다른 요소는 누를 수 없다.',
       parameters: obj({ ref: { type: 'string', pattern: '^e\\d{1,6}$' } }, ['ref']),
       assess: noApproval('medium'),
       run: async (a, ctx) => {

@@ -100,6 +100,16 @@ describe('Browser Engine', () => {
     expect(rec.isPdf).toBe(true);
     expect(rec.fileName).toMatch(/\.pdf$/i);
     expect(rec.bytes).toBeGreaterThan(20);
+    expect(rec.courseId).toBe('C-104');
+  });
+
+  it('다운로드 도구는 이수증 링크가 아니면 클릭하지 않는다', async () => {
+    await login();
+    await engine.navigate('/courses/C-101');
+    const button = (await engine.snapshot()).elements.find((e) => e.role === 'button' && e.name.includes('수강 신청'));
+    expect(button).toBeTruthy();
+    await expect(engine.download(button!.ref)).rejects.toThrow(/이수증/);
+    expect((await sc.state()).enrollments.some((e) => e.courseId === 'C-101')).toBe(false);
   });
 
   it('BR-8 사용자 제어 중에는 조작을 거부하고 반환 후 이전 참조를 폐기한다', async () => {
