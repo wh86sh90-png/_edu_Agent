@@ -3,6 +3,7 @@ import type { LabEnv, ResultRow, RunKind } from '../shared/ipc';
 import { ELIGIBILITY_MATRIX } from '../shared/eligibility';
 import { LAB_ITEMS } from '../shared/items';
 import type { SessionSummary } from '../shared/types';
+import { ApiPanel } from './ApiPanel';
 
 const RUNS: Array<{ kind: RunKind; label: string; inference?: boolean }> = [
   { kind: 'models', label: '2 모델 목록' },
@@ -106,7 +107,8 @@ export function App(): JSX.Element {
       </section>
 
       <section>
-        <h2>OpenAI ChatGPT (직접 모델 호출)</h2>
+        <h2>OpenAI ChatGPT 구독 연동 (보류)</h2>
+        <p>구독 계정 실측은 보류 상태입니다. 코드와 결과는 보존하며, 다시 열려면 사용자의 새 승인이 필요합니다.</p>
         <p>
           세션: {session?.connected ? `연결됨 (${session.accountLabel ?? ''}, 플랜 사용 권한 ${session.planUsageEnabled ? '있음' : '없음'})` : '연결 안 됨'}
         </p>
@@ -143,6 +145,8 @@ export function App(): JSX.Element {
         </div>
         {message && <pre className="message">{message}</pre>}
       </section>
+
+      <ApiPanel />
 
       <section>
         <h2>검증 결과 (이 앱에서 실측한 결과만 표시 · 모의 테스트 결과는 npm test)</h2>

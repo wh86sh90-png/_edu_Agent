@@ -83,6 +83,22 @@ try {
   check('알 수 없는 run 종류 거부', bad.ok === false);
   const results = await evaluate('window.lab.results()');
   check('결과 10행, 전부 NOT_TESTED', results.length === 10 && results.every((r) => r.status === 'NOT_TESTED'));
+  // 공식 API Key 연결: 게이트가 닫힌 상태만 확인한다. 키는 입력하지 않는다.
+  check('API 패널 3개 연결 표시', ['openai', 'anthropic', 'gemini'].every((v) => text.includes({ openai: 'OpenAI API', anthropic: 'Claude API', gemini: 'Gemini API' }[v])));
+  check('API 호출 잠금 표시', text.includes('API 호출 잠금'));
+  check('구독 연동 보류 표시', text.includes('구독 연동 (보류)'));
+  check('preload API 노출(apiLab, 키 읽기 함수 없음)', (await evaluate('Object.keys(window.apiLab).sort().join()')) === 'deleteKey,env,listModels,results,run,saveKey,selectModel');
+  const apiEnv = await evaluate('window.apiLab.env()');
+  check('API 게이트 3개 모두 닫힘, 키 없음, 카운터 0', apiEnv.connections.length === 3 && apiEnv.connections.every((c) => c.gateOpen === false && c.key.saved === false && c.budget.requests === 0 && c.budget.maxRequests === 8));
+  check('API 응답에 키 필드 없음', !JSON.stringify(apiEnv).match(/"key":"(?!saved)/) && apiEnv.connections.every((c) => Object.keys(c.key).every((k) => k === 'saved' || k === 'savedAt')));
+  const apiModels = await evaluate("window.apiLab.listModels('openai')");
+  check('API 게이트 닫힘 시 모델 조회 차단', apiModels.ok === false && apiModels.error.includes('잠겨'));
+  const apiRun = await evaluate("window.apiLab.run('openai','text')");
+  check('API 게이트 닫힘 시 추론 차단', apiRun.ok === false);
+  const apiBad = await evaluate("window.apiLab.run('../x','text')");
+  check('알 수 없는 공급사 거부', apiBad.ok === false);
+  check('API 추론 버튼 비활성', await evaluate(`[...document.querySelectorAll('.api-conn button')].filter(b=>b.textContent==='텍스트 추론').every(b=>b.disabled) && document.querySelectorAll('.api-conn button').length > 0`));
+  check('키 입력란은 비밀번호형이고 비어 있음', await evaluate(`[...document.querySelectorAll('.api-conn input')].every(i=>i.type==='password' && i.value==='')`));
   const shot = process.argv[2];
   if (shot) {
     const r = await send('Page.captureScreenshot', { format: 'png' });

@@ -1,5 +1,6 @@
 import type { IpcOutcome, LabEnv, ResultRow, RunKind, RunOutput } from '../shared/ipc';
 import type { SessionSummary } from '../shared/types';
+import type { ApiEnv, ApiResultRow, ApiRunKind, ApiVendorId } from '../shared/apiIpc';
 
 export interface LabApi {
   env(): Promise<LabEnv>;
@@ -11,8 +12,19 @@ export interface LabApi {
   selectModel(slug: string): Promise<IpcOutcome<{ available: string[]; selected: string | null }>>;
 }
 
+export interface ApiLabApi {
+  env(): Promise<ApiEnv>;
+  saveKey(vendor: ApiVendorId, key: string): Promise<IpcOutcome<{ saved: boolean; savedAt?: string }>>;
+  deleteKey(vendor: ApiVendorId): Promise<IpcOutcome<{ saved: boolean; savedAt?: string }>>;
+  listModels(vendor: ApiVendorId): Promise<IpcOutcome<{ available: string[]; priced: string[]; selected: string | null }>>;
+  selectModel(vendor: ApiVendorId, model: string): Promise<IpcOutcome<{ available: string[]; priced: string[]; selected: string | null }>>;
+  run(vendor: ApiVendorId, kind: ApiRunKind): Promise<IpcOutcome<ApiResultRow>>;
+  results(vendor: ApiVendorId): Promise<ApiResultRow[]>;
+}
+
 declare global {
   interface Window {
     lab: LabApi;
+    apiLab: ApiLabApi;
   }
 }

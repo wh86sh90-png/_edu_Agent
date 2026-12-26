@@ -8,6 +8,10 @@ import { InferenceBudget } from './net/inferenceBudget';
 import { OpenAIChatGPTProvider } from './providers/openai-chatgpt/adapter';
 import { OPENAI_REMOTE_HOSTS } from './providers/openai-chatgpt/config';
 import { ElectronSafeStorageEncryptor } from './security/electronEncryptor';
+import { createApiConnections } from './api/connections';
+import { ApiResultStore, registerApiIpc } from './api/apiIpc';
+import { ApiKeyStore } from './credentials/apiKeyStore';
+import { isApiVendorAllowed } from './live/apiGate';
 import { SafeLogger } from './security/logger';
 import { SecureStore } from './security/secureStore';
 
@@ -74,7 +78,21 @@ async function main(): Promise<void> {
     ...(process.env.AI_LAB_MODEL ? { preferredModel: process.env.AI_LAB_MODEL } : {}),
   });
 
+  // 공식 API Key 연결: 구독 연결과 저장소·게이트·카운터·결과 파일을 모두 분리한다.
+  const apiKeyStore = new SecureStore(join(userData, 'api-credentials'), encryptor);
+  const apiKeys = new ApiKeyStore(apiKeyStore);
+  const apiConnections = createApiConnections({ userData, keys: apiKeys, isOpen: (v) => isApiVendorAllowed(v) });
+
   const win = await createWindow();
+  registerApiIpc({
+    connections: apiConnections,
+    keys: apiKeys,
+    keyStore: apiKeyStore,
+    results: new ApiResultStore(join(userData, 'results')),
+    log: log.child('api'),
+    isAllowedSender: (e) => e.sender === win.webContents,
+    evidence: 'LIVE',
+  });
   registerIpc({
     provider,
     runner,
