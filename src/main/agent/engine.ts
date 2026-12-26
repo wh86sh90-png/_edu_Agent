@@ -72,6 +72,10 @@ export class AgentEngine {
   private abort: AbortController | null = null;
   private cancelReason: 'stop' | 'pause' | 'timeout' | 'takeover' | null = null;
   private scenarioId: string | undefined;
+  /** 일시정지·제어권 인수 중에는 늦은 승인 처리가 RUNNING 으로 되돌리지 못하게 한다. */
+  private suppressRun = false;
+  /** 도구 실행과 판정 재조회가 같은 브라우저를 동시에 쓰지 않게 직렬화한다. */
+  private browserChain: Promise<void> = Promise.resolve();
 
   constructor(private readonly d: AgentDeps) {
     this.limits = { ...DEFAULT_AGENT_LIMITS, ...(d.limits ?? {}) };
@@ -107,6 +111,7 @@ export class AgentEngine {
 
   private async setStatus(s: TaskStatus, note?: string): Promise<void> {
     if (!this.current) return;
+    if (this.suppressRun && (s === 'RUNNING' || s === 'WAITING_APPROVAL') && (this.current.status === 'PAUSED' || this.current.status === 'USER_CONTROL')) return;
     this.current.status = s;
     if (note) this.current.note = note;
     await this.d.history.put(this.current);
@@ -122,6 +127,8 @@ export class AgentEngine {
     const now = new Date().toISOString();
     this.current = { id: randomUUID(), request: request.trim(), goal, status: 'RUNNING', createdAt: now, updatedAt: now, modelCalls: 0, toolCalls: 0, ...(scenarioId ? { scenarioId } : {}) };
     this.stopRequested = false;
+    this.suppressRun = false;
+    this.cancelReason = null;
     this.lastDownloads = [];
     await this.d.history.put(this.current);
     this.running = true;
@@ -140,6 +147,8 @@ export class AgentEngine {
     if (!t || t.status !== 'RECOVERING') throw new Error('복구 대기 중인 작업이 아닙니다');
     this.current = t;
     this.stopRequested = false;
+    this.suppressRun = false;
+    this.cancelReason = null;
     this.running = true;
     // 멱등성: 이전 실행에서 이미 처리된 상태 변경이 있는지 LMS 에서 먼저 확인한다.
     const verdict = await this.verifyGoal(t.goal).catch(() => null);
@@ -160,13 +169,14 @@ export class AgentEngine {
   async pause(): Promise<void> {
     if (this.current?.status !== 'RUNNING' && this.current?.status !== 'WAITING_APPROVAL') return;
     this.cancelReason = 'pause';
+    this.suppressRun = true;
     this.current.status = 'PAUSED';
     this.abort?.abort();
     this.d.engine.clearStateGrant();
     this.pending?.resolve(false);
-    // 빈 페이지로 끊으면 직후 판정 이동이 실패할 수 있다. 참조만 폐기하고 판정 이동이 진행 중 탐색을 대체하게 한다.
+    // 빈 페이지로 끊으면 직후 판정 이동이 실패할 수 있다. 참조만 폐기하고, 진행 중 브라우저 작업이 끝난 뒤 재조회한다.
     this.d.engine.invalidate();
-    await new Promise((r) => setTimeout(r, 150));
+    await this.settleBrowser();
     const verdict = await this.verifyGoal(this.current.goal).catch(() => null);
     if (verdict) this.current.verdict = verdict;
     await this.setStatus('PAUSED', verdict ? `일시정지. 현재 LMS 상태: ${verdict.evidence}` : '사용자가 일시정지했습니다');
@@ -175,6 +185,7 @@ export class AgentEngine {
   resume(): void {
     if (this.current?.status === 'PAUSED') {
       this.cancelReason = null;
+      this.suppressRun = false;
       void this.setStatus('RUNNING');
       this.pauseWaiters.splice(0).forEach((r) => r());
     }
@@ -189,38 +200,62 @@ export class AgentEngine {
     await this.d.engine.interrupt();
     this.pending?.resolve(false);
     this.pauseWaiters.splice(0).forEach((r) => r());
+    const until = Date.now() + 8_000;
+    while (this.running && Date.now() < until) await new Promise((r) => setTimeout(r, 30));
+    await this.d.history.flush();
   }
 
-  /** 제어권 인수: 에이전트 조작을 멈추고 사용자에게 브라우저를 넘긴다. */
+  /** 제어권 인수: 진행 중 모델·브라우저 작업을 끊고 LMS 를 다시 읽은 뒤 사용자에게 브라우저를 넘긴다. */
   async takeOver(): Promise<void> {
     this.cancelReason = 'takeover';
+    this.suppressRun = true;
     this.abort?.abort();
     this.d.engine.clearStateGrant();
     this.pending?.resolve(false);
     // 제어권을 넘기기 전에 에이전트 권한으로 LMS 를 다시 읽는다. 넘긴 뒤에는 화면을 유지한다.
     if (this.current) this.current.status = 'USER_CONTROL';
-    await new Promise((r) => setTimeout(r, 150));
+    if (this.d.engine.getState() === 'agent') this.d.engine.invalidate();
+    await this.settleBrowser();
+    let note = '사용자가 브라우저 제어권을 인수했습니다';
     if (this.current && this.d.engine.getState() === 'agent') {
       const verdict = await this.verifyGoal(this.current.goal).catch(() => null);
       if (verdict) {
         this.current.verdict = verdict;
-        this.current.note = `제어권 인수. 현재 LMS 상태: ${verdict.evidence}`;
+        note = `제어권 인수. 현재 LMS 상태: ${verdict.evidence}`;
+      } else {
+        note = '제어권 인수. LMS 상태를 다시 확인하지 못했습니다';
       }
     }
-    this.d.engine.takeOver();
-    if (this.current && (this.current.status === 'RUNNING' || this.current.status === 'PAUSED' || this.current.status === 'WAITING_APPROVAL')) {
-      await this.setStatus('USER_CONTROL', '사용자가 브라우저 제어권을 인수했습니다');
-    }
+    if (this.d.engine.getState() === 'agent') this.d.engine.takeOver();
+    if (this.current) await this.setStatus('USER_CONTROL', note);
   }
 
   /** 제어권 반환: 기존 화면 참조는 이미 폐기되었고, 새 화면 상태를 기준으로 다시 시작한다. */
   async releaseControl(): Promise<void> {
     this.d.engine.releaseToAgent();
     this.cancelReason = null;
+    this.suppressRun = false;
     if (this.current?.status === 'USER_CONTROL') {
       await this.setStatus('RUNNING', '제어권이 반환되어 새 화면 상태를 기준으로 재개합니다');
       this.pauseWaiters.splice(0).forEach((r) => r());
     }
+  }
+
+  private withBrowser<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.browserChain.then(fn, fn);
+    this.browserChain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  private settleBrowser(): Promise<void> {
+    return this.withBrowser(async () => undefined);
+  }
+
+  private blockedByControl(): boolean {
+    return this.stopRequested || this.suppressRun || this.cancelReason === 'timeout' || this.current?.status === 'PAUSED' || this.current?.status === 'USER_CONTROL';
   }
 
   /** 승인/거부. 승인 ID 가 현재 대기 중인 것과 다르면 거부한다. */
@@ -371,6 +406,7 @@ export class AgentEngine {
     };
     await this.waitIfPaused();
     if (this.stopRequested) return fail('작업이 중단되었습니다');
+    if (this.blockedByControl()) return fail('작업이 일시정지되었거나 제어권이 넘어갔습니다');
 
     const tool = this.tools.get(call.name);
     if (!tool) return fail('등록되지 않은 도구입니다');
@@ -389,7 +425,7 @@ export class AgentEngine {
 
     let assessment: { risk: string; subject?: ApprovalSubject };
     try {
-      assessment = await tool.assess(v.value, this.ctx());
+      assessment = await this.withBrowser(() => tool.assess(v.value, this.ctx()));
     } catch (e) {
       return fail(e instanceof BrowserEngineError ? e.message : '대상 요소를 확인할 수 없습니다');
     }
@@ -397,10 +433,11 @@ export class AgentEngine {
     if (assessment.risk === 'high' && assessment.subject) {
       const decision = await this.requestApproval(tool.name, assessment.subject);
       if (!decision.approved) return fail(decision.reason);
+      if (this.blockedByControl()) return fail('승인 이후 작업이 멈추어 상태 변경을 실행하지 않았습니다');
       // 승인 후 재검증: 화면이나 대상이 바뀌었으면 기존 승인은 무효이며 다시 확인해야 한다.
       let again: ApprovalSubject | undefined;
       try {
-        again = (await tool.assess(v.value, this.ctx())).subject;
+        again = (await this.withBrowser(() => tool.assess(v.value, this.ctx()))).subject;
       } catch {
         again = undefined;
       }
@@ -410,10 +447,21 @@ export class AgentEngine {
       }
       // 상태 변경 실행 직전에 1회용 허가를 남긴다. 허가 없이 클릭·로그인을 호출하면 브라우저 엔진이 거부한다.
       this.d.engine.grantStateChange(again.fingerprint);
+      if (this.blockedByControl()) {
+        this.d.engine.clearStateGrant();
+        return fail('승인 이후 작업이 멈추어 상태 변경을 실행하지 않았습니다');
+      }
     }
 
     try {
-      const outcome = await this.withTimeout(tool.run(v.value, this.ctx()), this.limits.toolTimeoutMs);
+      if (this.blockedByControl()) return fail('작업이 멈추어 도구를 실행하지 않았습니다');
+      const outcome = await this.withTimeout(
+        this.withBrowser(async () => {
+          if (this.blockedByControl()) throw new Error('작업이 멈추어 도구를 실행하지 않았습니다');
+          return tool.run(v.value, this.ctx());
+        }),
+        this.limits.toolTimeoutMs,
+      );
       if (outcome.download) this.lastDownloads.push(outcome.download);
       await this.d.history.event({ taskId: task.id, type: 'tool', summary: outcome.summary });
       this.changed();
@@ -451,6 +499,7 @@ export class AgentEngine {
 
   private requestApproval(tool: string, subject: ApprovalSubject): Promise<{ approved: boolean; reason: string }> {
     const task = this.current as TaskRecord;
+    if (this.blockedByControl()) return Promise.resolve({ approved: false, reason: '작업이 멈추어 승인을 요청하지 않았습니다' });
     return new Promise((resolve) => {
       const id = createHash('sha256').update(`${task.id}:${tool}:${subject.fingerprint}:${Date.now()}`).digest('hex').slice(0, 16);
       this.pending = {
@@ -461,7 +510,7 @@ export class AgentEngine {
         requestedAt: new Date().toISOString(),
         resolve: (approved) => {
           void this.d.history.event({ taskId: task.id, type: 'approval', summary: `${approved ? '승인' : '거부'}: ${subject.action} / 대상 ${subject.target}` });
-          const held = task.status === 'PAUSED' || task.status === 'USER_CONTROL' || this.stopRequested;
+          const held = task.status === 'PAUSED' || task.status === 'USER_CONTROL' || this.stopRequested || this.suppressRun;
           void this.setStatus(held ? task.status : 'RUNNING');
           resolve(approved ? { approved: true, reason: '' } : { approved: false, reason: this.stopRequested ? '작업이 중단되었습니다' : '사용자가 승인하지 않았습니다' });
         },
@@ -475,6 +524,10 @@ export class AgentEngine {
    * 판정용으로 별도 페이지 이동을 하며, 판정 후 참조는 무효화된다.
    */
   async verifyGoal(goal: TaskGoal): Promise<{ ok: boolean; evidence: string }> {
+    return this.withBrowser(() => this.verifyGoalUnlocked(goal));
+  }
+
+  private async verifyGoalUnlocked(goal: TaskGoal): Promise<{ ok: boolean; evidence: string }> {
     if (goal.kind === 'none') return { ok: true, evidence: '검증 대상 목표가 지정되지 않았습니다' };
     const wasClosed = this.d.engine.getState() === 'closed';
     if (wasClosed) await this.d.engine.launch();

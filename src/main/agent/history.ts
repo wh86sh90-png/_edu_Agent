@@ -95,8 +95,17 @@ export class HistoryStore {
   }
 
   async event(e: Omit<HistoryEvent, 'at'>): Promise<void> {
-    await mkdir(dirname(this.eventsFile), { recursive: true });
-    await appendFile(this.eventsFile, `${JSON.stringify({ at: new Date().toISOString(), ...e })}\n`, { mode: 0o600 });
+    const run = this.chain.then(async () => {
+      await mkdir(dirname(this.eventsFile), { recursive: true });
+      await appendFile(this.eventsFile, `${JSON.stringify({ at: new Date().toISOString(), ...e })}\n`, { mode: 0o600 });
+    });
+    this.chain = run.catch(() => undefined);
+    return run;
+  }
+
+  /** 진행 중인 저장이 끝날 때까지 기다린다. 시험 정리와 종료 직전에 쓴다. */
+  async flush(): Promise<void> {
+    await this.chain;
   }
 
   async events(taskId: string): Promise<HistoryEvent[]> {

@@ -160,13 +160,14 @@ describe('에이전트 통합 (MOCK, 실제 API 호출 없음)', () => {
     await h.agent.start(SCENARIOS.B.request, SCENARIOS.B.goal);
     await waitFor(() => h!.agent.status().pendingApproval?.subject.action === '로그인');
     h.agent.decide(h.agent.status().pendingApproval!.id, true);
-    await waitFor(() => (h!.agent.status().task?.toolCalls ?? 0) >= 3 && h!.agent.status().task?.status === 'RUNNING');
+    await waitFor(() => (h!.agent.status().task?.toolCalls ?? 0) >= 3 && h!.agent.status().task?.status === 'RUNNING' && !/\/login/.test(h!.engine.currentUrl()));
     const stop = autoDecide(h, true);
     await h.agent.takeOver();
     expect(h.agent.status().task?.status).toBe('USER_CONTROL');
     expect(h.engine.getState()).toBe('user');
     await expect(h.engine.snapshot()).rejects.toThrow(/제어권/);
     expect(h.agent.status().task?.note ?? '').toMatch(/LMS 상태/);
+    expect(h.agent.status().task?.note ?? '').toMatch(/과정 C-102/);
     await h.agent.releaseControl();
     expect(h.engine.getState()).toBe('agent');
     expect(await waitDone(h)).toBe('SUCCEEDED');
@@ -187,12 +188,28 @@ describe('에이전트 통합 (MOCK, 실제 API 호출 없음)', () => {
     expect((await h.sc.state()).enrollments.some((e) => e.courseId === 'C-101')).toBe(false);
   });
 
+  it('로그인 승인 직후 제어권을 인수해도 진행 중 작업을 끊고 LMS 상태를 다시 읽는다', async () => {
+    h = await openHarness(SCENARIOS.B.steps);
+    await h.agent.start(SCENARIOS.B.request, SCENARIOS.B.goal);
+    await waitFor(() => h!.agent.status().pendingApproval?.subject.action === '로그인');
+    h.agent.decide(h.agent.status().pendingApproval!.id, true);
+    await h.agent.takeOver();
+    expect(h.agent.status().task?.status).toBe('USER_CONTROL');
+    expect(h.engine.getState()).toBe('user');
+    expect(h.agent.status().task?.note ?? '').toMatch(/LMS 상태/);
+    expect(h.agent.status().task?.note ?? '').toMatch(/과정 C-102/);
+    await expect(h.engine.snapshot()).rejects.toThrow(/제어권/);
+    await h.agent.stop();
+    expect(await waitDone(h)).toBe('STOPPED');
+  });
+
   it('실행 중 작업을 다시 시작하면 거부한다', async () => {
     h = await openHarness(SCENARIOS.A.steps);
     await h.agent.start(SCENARIOS.A.request, SCENARIOS.A.goal);
     await expect(h.agent.start(SCENARIOS.A.request, SCENARIOS.A.goal)).rejects.toThrow(/이미 실행/);
     await h.agent.stop();
     expect(await waitDone(h)).toBe('STOPPED');
+    expect((await h.sc.state()).enrollments.some((e) => e.courseId === 'C-101')).toBe(false);
   });
 
   it('이미 신청된 복구 작업은 재개 시 LMS 확인만으로 성공하고 다시 신청하지 않는다', async () => {
