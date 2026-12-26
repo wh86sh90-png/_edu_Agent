@@ -22,7 +22,7 @@ export interface Harness {
   close: () => Promise<void>;
 }
 
-export async function openHarness(steps: ScriptStep[], limits?: Partial<AgentLimits>): Promise<Harness> {
+export async function openHarness(steps: ScriptStep[], limits?: Partial<AgentLimits>, now?: () => number): Promise<Harness> {
   const dir = await mkdtemp(join(tmpdir(), 'm1-'));
   const token = newScenarioToken();
   const lms = new MockLms({ dataFile: join(dir, 'lms.json'), scenarioToken: token });
@@ -40,7 +40,7 @@ export async function openHarness(steps: ScriptStep[], limits?: Partial<AgentLim
     actionTimeoutMs: 8_000,
   });
   const model = new ScriptedModelClient(steps);
-  const agent = new AgentEngine({ client: model, model: 'scripted-mock', engine, credentials: creds, history, ...(limits ? { limits } : {}) });
+  const agent = new AgentEngine({ client: model, model: 'scripted-mock', engine, credentials: creds, history, ...(limits ? { limits } : {}), ...(now ? { now } : {}) });
   return {
     dir,
     lms,

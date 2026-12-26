@@ -267,7 +267,7 @@ export class AgentEngine {
   private taskTimedOut(): boolean {
     if (this.cancelReason === 'timeout') return true;
     if (!this.taskStartedAt) return false;
-    return ((this.d.now ?? Date.now)() - this.taskStartedAt) > this.limits.taskTimeoutMs;
+    return ((this.d.now ?? Date.now)() - this.taskStartedAt) >= this.limits.taskTimeoutMs;
   }
 
   private tripTimeout(): void {
@@ -283,7 +283,11 @@ export class AgentEngine {
   private armTaskTimer(): void {
     this.clearTaskTimer();
     const remain = this.limits.taskTimeoutMs - ((this.d.now ?? Date.now)() - this.taskStartedAt);
-    this.taskTimer = setTimeout(() => this.tripTimeout(), Math.max(1, remain));
+    if (remain <= 0) {
+      this.tripTimeout();
+      return;
+    }
+    this.taskTimer = setTimeout(() => this.tripTimeout(), remain);
   }
 
   private clearTaskTimer(): void {
@@ -292,7 +296,7 @@ export class AgentEngine {
   }
 
   private remainingTaskMs(): number {
-    return Math.max(1, this.limits.taskTimeoutMs - ((this.d.now ?? Date.now)() - this.taskStartedAt));
+    return Math.max(0, this.limits.taskTimeoutMs - ((this.d.now ?? Date.now)() - this.taskStartedAt));
   }
 
   /** 승인/거부. 승인 ID 가 현재 대기 중인 것과 다르면 거부한다. */
@@ -321,7 +325,7 @@ export class AgentEngine {
       while (!this.stopRequested) {
         await this.waitIfPaused();
         if (this.stopRequested) break;
-        if (this.taskTimedOut() || ((this.d.now ?? Date.now)() - started) > this.limits.taskTimeoutMs) {
+        if (this.taskTimedOut() || ((this.d.now ?? Date.now)() - started) >= this.limits.taskTimeoutMs) {
           this.tripTimeout();
           await this.finishAfterCheck('BUDGET_EXHAUSTED', '작업 시간 상한에 도달했습니다');
           return;
@@ -336,6 +340,11 @@ export class AgentEngine {
         let failure = '';
         this.abort = new AbortController();
         const remain = this.remainingTaskMs();
+        if (remain <= 0) {
+          this.tripTimeout();
+          await this.finishAfterCheck('BUDGET_EXHAUSTED', '작업 시간 상한에 도달했습니다');
+          return;
+        }
         const timer = setTimeout(() => this.tripTimeout(), remain);
         try {
           for await (const ev of this.d.client.stream({ model: this.d.model, turns, tools: this.toolSchemas(), maxOutputTokens: 800, signal: this.abort.signal })) {
@@ -365,6 +374,11 @@ export class AgentEngine {
           return;
         }
         await this.d.history.event({ taskId: task.id, type: 'model', summary: `모델 응답: 도구 호출 ${completed.toolCalls.length}건` });
+        if (this.taskTimedOut()) {
+          this.tripTimeout();
+          await this.finishAfterCheck('BUDGET_EXHAUSTED', '작업 시간 상한에 도달했습니다');
+          return;
+        }
         if (completed.toolCalls.length === 0) {
           // 모델의 최종 응답은 성공 근거가 아니다. LMS 를 다시 읽어 판정한다.
           const verdict = await this.verifyGoal(task.goal);
@@ -492,14 +506,22 @@ export class AgentEngine {
       }
     }
 
+    let taskBoundWait = false;
     try {
       if (this.blockedByControl()) return fail('작업이 멈추어 도구를 실행하지 않았습니다');
+      const remain = this.remainingTaskMs();
+      if (remain <= 0) {
+        this.tripTimeout();
+        return fail('작업 시간 상한에 도달했습니다');
+      }
+      const waitMs = Math.min(this.limits.toolTimeoutMs, remain);
+      taskBoundWait = waitMs === remain;
       const outcome = await this.withTimeout(
         this.withBrowser(async () => {
           if (this.blockedByControl()) throw new Error('작업이 멈추어 도구를 실행하지 않았습니다');
           return tool.run(v.value, this.ctx());
         }),
-        Math.min(this.limits.toolTimeoutMs, this.remainingTaskMs()),
+        waitMs,
       );
       if (outcome.download) this.lastDownloads.push(outcome.download);
       await this.d.history.event({ taskId: task.id, type: 'tool', summary: outcome.summary });
@@ -507,6 +529,8 @@ export class AgentEngine {
       return { ok: true, body: outcome.result };
     } catch (e) {
       const msg = e instanceof Error ? e.message : '도구 실행 실패';
+      // 도구 대기가 남은 작업 시간으로 잘렸으면, 작업 타이머보다 먼저 끝나도 상한 도달로 본다.
+      if (msg === '도구 실행 시간 초과' && taskBoundWait) this.tripTimeout();
       // 상태 변경 작업의 응답을 받지 못했으면 LMS 를 다시 읽어 이미 처리되었는지 확인한다(멱등).
       if (assessment.risk === 'high') {
         const verdict = await this.verifyGoal(task.goal).catch(() => null);
