@@ -51,4 +51,6 @@ export interface DownloadRecord {
   bytes: number;
   /** 파일 앞부분이 %PDF- 로 시작하는지 */
   isPdf: boolean;
+  /** 다운로드를 시작한 이수증 경로의 과정 ID. 이수증이 아니면 null */
+  courseId: string | null;
 }

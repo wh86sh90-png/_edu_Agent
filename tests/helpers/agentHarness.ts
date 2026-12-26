@@ -52,6 +52,8 @@ export async function openHarness(steps: ScriptStep[], limits?: Partial<AgentLim
     model,
     close: async () => {
       await agent.stop().catch(() => undefined);
+      const until = Date.now() + 5_000;
+      while (agent.isRunning() && Date.now() < until) await new Promise((r) => setTimeout(r, 30));
       await engine.close().catch(() => undefined);
       await lms.stop();
       await rm(dir, { recursive: true, force: true });

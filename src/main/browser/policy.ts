@@ -49,6 +49,15 @@ export function resolveNavigation(path: unknown, allowedOrigin: string): string 
   return target.toString();
 }
 
+/** 클릭이 상태를 바꾸는지 판정한다. 판정은 앱이 요소를 직접 읽어 수행하며 모델의 설명을 믿지 않는다. */
+export function isStateChangingClick(d: { role: string; name: string; tag: string; formAction: string | null; href: string | null }): boolean {
+  if (d.formAction && /\/enroll$/.test(d.formAction)) return true;
+  if (/신청|제출|삭제|취소|등록|저장|결제/.test(d.name) && d.role === 'button') return true;
+  if (d.tag === 'button' && d.formAction) return true;
+  if (d.role === 'button' && /시청|재생/.test(d.name)) return true;
+  return false;
+}
+
 export function isSensitivePath(url: string): boolean {
   try {
     const p = new URL(url).pathname;

@@ -37,7 +37,7 @@ describe('에이전트 정책', () => {
   it('재시작 시 진행 중 작업은 복구 대기로 바뀌고 자동 재개하지 않는다', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'hist-'));
     const a = new HistoryStore(dir);
-    await a.put({ id: 't1', request: '신청', goal: { kind: 'enroll', courseTitle: '개인정보 보호 교육' }, status: 'RUNNING', createdAt: '2026-01-01', updatedAt: '2026-01-01', modelCalls: 1, toolCalls: 1 });
+    await a.put({ id: 't1', request: '신청', goal: { kind: 'enroll', courseId: 'C-101', courseTitle: '개인정보 보호 교육' }, status: 'RUNNING', createdAt: '2026-01-01', updatedAt: '2026-01-01', modelCalls: 1, toolCalls: 1 });
     const b = new HistoryStore(dir);
     await b.load();
     expect(b.get('t1')?.status).toBe('RECOVERING');

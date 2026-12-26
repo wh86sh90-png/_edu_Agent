@@ -28,7 +28,8 @@ export interface AgentLabApi {
   env(): Promise<AgentOutcome<AgentEnv>>;
   saveCredentials(userId: string, password: string): Promise<AgentOutcome<void>>;
   startMock(id: string): Promise<AgentOutcome<void>>;
-  startLive(): Promise<AgentOutcome<void>>;
+  startLive(request: string, goal: { kind: string; courseId?: string; courseTitle?: string }): Promise<AgentOutcome<void>>;
+  resumeRecovered(taskId: string): Promise<AgentOutcome<void>>;
   pause(): Promise<AgentOutcome<void>>;
   resume(): Promise<AgentOutcome<void>>;
   stop(): Promise<AgentOutcome<void>>;

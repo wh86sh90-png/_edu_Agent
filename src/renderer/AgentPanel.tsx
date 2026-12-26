@@ -7,6 +7,10 @@ export function AgentPanel(): JSX.Element {
   const [userId, setUserId] = useState('');
   const [password, setPassword] = useState('');
   const [message, setMessage] = useState('');
+  const [liveRequest, setLiveRequest] = useState('');
+  const [courseId, setCourseId] = useState('C-101');
+  const [courseTitle, setCourseTitle] = useState('개인정보 보호 교육');
+  const [goalKind, setGoalKind] = useState('enroll');
 
   const refresh = useCallback(async () => {
     const e = await window.agentLab.env();
@@ -32,8 +36,8 @@ export function AgentPanel(): JSX.Element {
   const pending = status?.pendingApproval;
   return (
     <section className="agent-panel">
-      <h2>M1 브라우저 에이전트 (모의 LMS · 모의 모델)</h2>
-      <p>실제 OpenAI API 는 비용 승인 전까지 호출하지 않습니다. 아래 시나리오는 모의 모델이 도구 호출을 재생하며, 성공 여부는 LMS 재조회로 판정합니다.</p>
+      <h2>M1 브라우저 에이전트 (모의 LMS)</h2>
+      <p>모의 시험은 정해진 도구 순서를 재생합니다. 실제 모델 실행은 화면을 보고 도구를 고르며, 비용 승인 전에는 호출하지 않습니다. 성공 여부는 LMS 재조회로 판정합니다. 이수증 내용 OCR 은 M4 범위입니다.</p>
       <p>모의 LMS: {env?.lmsOrigin || '시작 중'} · 가상 계정 저장: {env?.credentialsSaved ? '됨' : '안 됨'} · 브라우저: {status?.browser ?? '-'}</p>
       <p className="banner locked">{env?.liveModelReason}</p>
       <div className="buttons">
@@ -51,8 +55,42 @@ export function AgentPanel(): JSX.Element {
             시나리오 {s.id} {s.title}
           </button>
         ))}
-        <button onClick={() => void run(() => window.agentLab.startLive())}>실제 모델로 실행</button>
       </div>
+      <div className="buttons">
+        <label>
+          실제 모델 요청 <input value={liveRequest} onChange={(e) => setLiveRequest(e.target.value)} />
+        </label>
+        <label>
+          목표
+          <select value={goalKind} onChange={(e) => setGoalKind(e.target.value)}>
+            <option value="enroll">수강 신청</option>
+            <option value="progress">진도율</option>
+            <option value="certificate">이수증</option>
+          </select>
+        </label>
+        <label>
+          과정 ID <input value={courseId} onChange={(e) => setCourseId(e.target.value)} />
+        </label>
+        <label>
+          과정명 <input value={courseTitle} onChange={(e) => setCourseTitle(e.target.value)} />
+        </label>
+        <button disabled={!env?.liveModelAllowed} onClick={() => void run(() => window.agentLab.startLive(liveRequest, { kind: goalKind, courseId, courseTitle }))}>
+          실제 모델로 실행
+        </button>
+      </div>
+      {(status?.recovering ?? []).length > 0 && (
+        <div>
+          <p>복구 대기 작업 (자동 재개하지 않음)</p>
+          <ul>
+            {status!.recovering.map((t) => (
+              <li key={t.id}>
+                {t.request} — {t.note ?? t.status}{' '}
+                <button onClick={() => void run(() => window.agentLab.resumeRecovered(t.id))}>LMS 확인 후 재개</button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       <div className="buttons">
         <button onClick={() => void run(() => window.agentLab.pause())}>일시정지</button>
         <button onClick={() => void run(() => window.agentLab.resume())}>재개</button>

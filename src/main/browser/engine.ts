@@ -1,7 +1,7 @@
 import { mkdir, readFile, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { chromium, type Browser, type BrowserContext, type Download, type Locator, type Page } from 'playwright-core';
-import { decideRequest, isSensitivePath, resolveNavigation } from './policy';
+import { decideRequest, isSensitivePath, isStateChangingClick, resolveNavigation } from './policy';
 import { BrowserEngineError, type DownloadRecord, type EngineState, type PageSnapshot, type SnapshotElement } from './types';
 
 /**
@@ -47,6 +47,8 @@ export class BrowserEngine {
   private refSeq = 0;
   private blocked: Array<{ url: string; reason: string }> = [];
   private closedByEngine = false;
+  /** 승인 계층이 발급한 1회용 상태 변경 허가. 클릭·로그인 직전에 소비한다. */
+  private stateGrant: string | null = null;
 
   constructor(private readonly o: BrowserEngineOptions) {}
 
@@ -351,6 +353,11 @@ export class BrowserEngine {
   async click(ref: unknown): Promise<void> {
     const page = this.requireAgent();
     const { locator } = this.locatorFor(ref);
+    const info = await this.describe(ref);
+    if (isStateChangingClick(info)) {
+      const title = (await this.pageTitle()).replace(/ - 모의 LMS$/, '');
+      this.consumeGrant(`${this.currentUrl()}|${info.role}|${info.name}|${info.formAction ?? ''}|${title}`);
+    }
     const gen = this.generation;
     try {
       await locator.click();
@@ -424,6 +431,38 @@ export class BrowserEngine {
     return body.includes(text);
   }
 
+  /** 사용자 승인 직후 한 번만 쓸 수 있는 상태 변경 허가를 기록한다. */
+  grantStateChange(fingerprint: string): void {
+    this.stateGrant = fingerprint;
+  }
+
+  clearStateGrant(): void {
+    this.stateGrant = null;
+  }
+
+  private consumeGrant(expected: string): void {
+    const got = this.stateGrant;
+    this.stateGrant = null;
+    if (!got || got !== expected) throw new BrowserEngineError('aborted', '유효한 사용자 승인이 없어 상태 변경을 실행하지 않았습니다');
+  }
+
+  /** 나의 강의실 표를 과정 ID 기준으로 읽는다. 모델 응답은 사용하지 않는다. */
+  async readClassroom(): Promise<Array<{ courseId: string; title: string; progress: number; completed: boolean }>> {
+    const page = this.requireAgent();
+    const rows = await page.locator('table tbody tr').evaluateAll((trs) =>
+      trs.map((tr) => {
+        const row = tr as unknown as { querySelector(sel: string): { getAttribute(n: string): string | null; textContent: string | null } | null; querySelectorAll(sel: string): ArrayLike<{ textContent: string | null }> };
+        const link = row.querySelector('a[href^="/learn/"]');
+        const href = link?.getAttribute('href') ?? '';
+        const id = /^\/learn\/([A-Z]-\d{3})$/.exec(href)?.[1] ?? '';
+        const cells = Array.from(row.querySelectorAll('td')).map((c) => (c.textContent ?? '').trim());
+        const progress = Number.parseInt((cells[1] ?? '').replace('%', ''), 10);
+        return { courseId: id, title: (link?.textContent ?? cells[0] ?? '').trim(), progress: Number.isFinite(progress) ? progress : -1, completed: cells[2] === '이수' };
+      }),
+    );
+    return rows.filter((r) => r.courseId);
+  }
+
   /** 참조 요소를 눌러 다운로드를 받는다. 허용 오리진의 PDF 만 저장한다. */
   async download(ref: unknown): Promise<DownloadRecord> {
     const page = this.requireAgent();
@@ -450,7 +489,8 @@ export class BrowserEngine {
     const size = (await stat(target)).size;
     if (size > MAX_DOWNLOAD_BYTES) throw new BrowserEngineError('download_failed', '파일 크기 상한을 초과했습니다');
     const head = (await readFile(target)).subarray(0, 5).toString('latin1');
-    return { fileName: suggested, path: target, bytes: size, isPdf: head === '%PDF-' };
+    const cert = /\/certificate\/([A-Z]-\d{3})$/.exec(new URL(url).pathname);
+    return { fileName: suggested, path: target, bytes: size, isPdf: head === '%PDF-', courseId: cert?.[1] ?? null };
   }
 
   /**
@@ -461,6 +501,7 @@ export class BrowserEngine {
     const page = this.requireAgent();
     try {
       if (!/\/login$/.test(new URL(page.url()).pathname)) throw new BrowserEngineError('invalid_argument', '로그인 화면이 아닙니다');
+      this.consumeGrant(`${this.currentUrl()}|login`);
       const user = page.locator('input[name=user]');
       const pass = page.locator('input[type=password]');
       await user.fill(creds.userId);

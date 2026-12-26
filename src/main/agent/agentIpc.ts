@@ -26,9 +26,13 @@ export function registerAgentIpc(runtime: AgentRuntime, isAllowedSender: (e: Ipc
     guard(e);
     return wrap(() => runtime.startMock(id));
   });
-  ipcMain.handle(AGENT_IPC.startLive, (e) => {
+  ipcMain.handle(AGENT_IPC.startLive, (e, request: unknown, goal: unknown) => {
     guard(e);
-    return wrap(() => runtime.startLive());
+    return wrap(() => runtime.startLive(request, goal));
+  });
+  ipcMain.handle(AGENT_IPC.resumeRecovered, (e, taskId: unknown) => {
+    guard(e);
+    return wrap(() => runtime.resumeRecovered(taskId));
   });
   ipcMain.handle(AGENT_IPC.pause, (e) => {
     guard(e);

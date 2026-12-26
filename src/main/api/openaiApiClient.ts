@@ -142,6 +142,7 @@ export class OpenAiApiClient implements ModelClient {
       method: 'POST',
       headers: { ...(await this.headers()), 'content-type': 'application/json', accept: 'text/event-stream' },
       body: JSON.stringify(buildOpenAiApiRequest(req)),
+      ...(req.signal ? { signal: req.signal } : {}),
     });
     const requestId = res.headers.get('x-request-id') ?? undefined;
     const reservation = reservationOf(res);

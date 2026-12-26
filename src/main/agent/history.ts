@@ -25,13 +25,15 @@ export interface TaskRecord {
   /** 성공 판정 근거(LMS 에서 앱이 직접 확인한 사실). 모델의 최종 응답은 근거가 아니다. */
   verdict?: { ok: boolean; evidence: string };
   note?: string;
+  /** 모의 시나리오 ID. 복구 재개 시 같은 모의 모델을 다시 붙일 때만 쓴다. */
+  scenarioId?: string;
 }
 
 /** 업무 목표. 성공 판정은 이 목표를 LMS 에서 객관적으로 확인해 내린다. */
 export type TaskGoal =
-  | { kind: 'enroll'; courseTitle: string }
-  | { kind: 'progress'; courseTitle: string }
-  | { kind: 'certificate'; courseTitle: string }
+  | { kind: 'enroll'; courseId: string; courseTitle: string }
+  | { kind: 'progress'; courseId: string; courseTitle: string }
+  | { kind: 'certificate'; courseId: string; courseTitle: string }
   | { kind: 'none' };
 
 export interface HistoryEvent {

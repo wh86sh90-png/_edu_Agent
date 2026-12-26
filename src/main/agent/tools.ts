@@ -1,6 +1,9 @@
 import type { BrowserEngine } from '../browser/engine';
+import { isStateChangingClick } from '../browser/policy';
 import type { SnapshotElement } from '../browser/types';
 import type { ObjectSchema } from './schema';
+
+export { isStateChangingClick };
 
 /** 승인 필요 여부. high 는 상태 변경·고위험 작업으로 실행 직전 사용자 승인을 받는다. */
 export type Risk = 'low' | 'medium' | 'high';
@@ -20,7 +23,7 @@ export interface ToolOutcome {
   /** 이력에 남길 요약(자격증명·페이지 원문 없음) */
   summary: string;
   /** 다운로드 결과 등 앱이 보관할 부가 정보 */
-  download?: { fileName: string; path: string; bytes: number; isPdf: boolean };
+  download?: { fileName: string; path: string; bytes: number; isPdf: boolean; courseId: string | null };
 }
 
 export interface ToolContext {
@@ -42,16 +45,6 @@ export interface ToolDef {
 
 const obj = (properties: ObjectSchema['properties'], required: string[] = []): ObjectSchema => ({ type: 'object', properties, required, additionalProperties: false });
 const noApproval = (risk: Risk) => async () => ({ risk });
-
-/** 클릭이 상태를 바꾸는지 판정한다. 판정은 앱이 요소를 직접 읽어 수행하며 모델의 설명을 믿지 않는다. */
-export function isStateChangingClick(d: { role: string; name: string; tag: string; formAction: string | null; href: string | null }): boolean {
-  if (d.formAction && /\/enroll$/.test(d.formAction)) return true;
-  if (/신청|제출|삭제|취소|등록|저장|결제/.test(d.name) && d.role === 'button') return true;
-  if (d.tag === 'button' && d.formAction) return true;
-  // 영상 시청은 진도(상태)를 바꾼다.
-  if (d.role === 'button' && /시청|재생/.test(d.name)) return true;
-  return false;
-}
 
 function summarizeSnapshot(elements: SnapshotElement[]): string {
   return elements
@@ -172,7 +165,7 @@ export function buildTools(): ToolDef[] {
       assess: noApproval('medium'),
       run: async (a, ctx) => {
         const rec = await ctx.engine.download(a.ref);
-        return { result: { ok: rec.isPdf, fileName: rec.fileName, bytes: rec.bytes, isPdf: rec.isPdf }, summary: `다운로드 ${rec.fileName} (${rec.bytes}바이트, PDF=${rec.isPdf})`, download: rec };
+        return { result: { ok: rec.isPdf, fileName: rec.fileName, bytes: rec.bytes, isPdf: rec.isPdf, courseId: rec.courseId }, summary: `다운로드 ${rec.fileName} (${rec.bytes}바이트, PDF=${rec.isPdf}, 과정 ${rec.courseId ?? '없음'})`, download: rec };
       },
     },
     {

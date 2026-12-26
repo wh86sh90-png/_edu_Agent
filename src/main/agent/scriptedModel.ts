@@ -20,6 +20,7 @@ export class ScriptedModelClient implements ModelClient {
   }
 
   async *stream(req: ApiChatRequest): AsyncIterable<ApiStreamEvent> {
+    if (req.signal?.aborted) throw new Error('모델 호출이 취소되었습니다');
     this.calls += 1;
     const step = this.steps[this.i] ?? { text: '스크립트가 끝났습니다.' };
     this.i += 1;

@@ -28,6 +28,7 @@ afterEach(async () => {
 
 async function login(): Promise<void> {
   await engine.navigate('/login');
+  engine.grantStateChange(`${engine.currentUrl()}|login`);
   const r = await engine.loginWith({ userId: 'EMP-0001', password: 'mock-lms-pass-0001' });
   expect(r.ok).toBe(true);
 }
@@ -79,6 +80,7 @@ describe('Browser Engine', () => {
 
   it('BR-6 비밀번호는 스냅샷·캡처에 나오지 않고 로그인 화면은 캡처하지 않는다', async () => {
     await engine.navigate('/login');
+    engine.grantStateChange(`${engine.currentUrl()}|login`);
     await engine.loginWith({ userId: 'EMP-0001', password: 'mock-lms-pass-0001' });
     await engine.navigate('/login');
     const pagePass = 'mock-lms-pass-0001';

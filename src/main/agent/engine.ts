@@ -68,7 +68,10 @@ export class AgentEngine {
   private pauseWaiters: Array<() => void> = [];
   private stopRequested = false;
   private running = false;
-  private lastDownloads: Array<{ fileName: string; path: string; bytes: number; isPdf: boolean }> = [];
+  private lastDownloads: Array<{ fileName: string; path: string; bytes: number; isPdf: boolean; courseId: string | null }> = [];
+  private abort: AbortController | null = null;
+  private cancelReason: 'stop' | 'pause' | 'timeout' | 'takeover' | null = null;
+  private scenarioId: string | undefined;
 
   constructor(private readonly d: AgentDeps) {
     this.limits = { ...DEFAULT_AGENT_LIMITS, ...(d.limits ?? {}) };
@@ -84,7 +87,11 @@ export class AgentEngine {
     return [...this.tools.values()].map((t) => ({ name: t.name, description: t.description, parameters: t.parameters as unknown as Record<string, unknown> }));
   }
 
-  status(): { task: TaskRecord | null; pendingApproval: PendingApproval | null; browser: string; downloads: Array<{ fileName: string; path: string; bytes: number; isPdf: boolean }> } {
+  isRunning(): boolean {
+    return this.running;
+  }
+
+  status(): { task: TaskRecord | null; pendingApproval: PendingApproval | null; browser: string; downloads: Array<{ fileName: string; path: string; bytes: number; isPdf: boolean; courseId: string | null }> } {
     const p = this.pending;
     return {
       task: this.current,
@@ -108,11 +115,12 @@ export class AgentEngine {
   }
 
   /** 작업 시작. 이미 실행 중이면 거부한다(중복 작업 방지). */
-  async start(request: string, goal: TaskGoal): Promise<TaskRecord> {
+  async start(request: string, goal: TaskGoal, scenarioId?: string): Promise<TaskRecord> {
     if (this.running) throw new Error('이미 실행 중인 작업이 있습니다');
+    this.scenarioId = scenarioId;
     if (typeof request !== 'string' || request.trim().length === 0 || request.length > 500) throw new Error('요청은 1~500자여야 합니다');
     const now = new Date().toISOString();
-    this.current = { id: randomUUID(), request: request.trim(), goal, status: 'RUNNING', createdAt: now, updatedAt: now, modelCalls: 0, toolCalls: 0 };
+    this.current = { id: randomUUID(), request: request.trim(), goal, status: 'RUNNING', createdAt: now, updatedAt: now, modelCalls: 0, toolCalls: 0, ...(scenarioId ? { scenarioId } : {}) };
     this.stopRequested = false;
     this.lastDownloads = [];
     await this.d.history.put(this.current);
@@ -149,13 +157,24 @@ export class AgentEngine {
     return t;
   }
 
-  pause(): void {
-    if (this.current?.status === 'RUNNING') void this.setStatus('PAUSED', '사용자가 일시정지했습니다');
-    void this.d.engine.interrupt();
+  async pause(): Promise<void> {
+    if (this.current?.status !== 'RUNNING' && this.current?.status !== 'WAITING_APPROVAL') return;
+    this.cancelReason = 'pause';
+    this.current.status = 'PAUSED';
+    this.abort?.abort();
+    this.d.engine.clearStateGrant();
+    this.pending?.resolve(false);
+    // 빈 페이지로 끊으면 직후 판정 이동이 실패할 수 있다. 참조만 폐기하고 판정 이동이 진행 중 탐색을 대체하게 한다.
+    this.d.engine.invalidate();
+    await new Promise((r) => setTimeout(r, 150));
+    const verdict = await this.verifyGoal(this.current.goal).catch(() => null);
+    if (verdict) this.current.verdict = verdict;
+    await this.setStatus('PAUSED', verdict ? `일시정지. 현재 LMS 상태: ${verdict.evidence}` : '사용자가 일시정지했습니다');
   }
 
   resume(): void {
     if (this.current?.status === 'PAUSED') {
+      this.cancelReason = null;
       void this.setStatus('RUNNING');
       this.pauseWaiters.splice(0).forEach((r) => r());
     }
@@ -164,6 +183,9 @@ export class AgentEngine {
   /** 중단. 진행 중 승인은 거부로 처리하고, 이미 처리된 상태 변경이 있는지 재조회해 결과에 남긴다. */
   async stop(): Promise<void> {
     this.stopRequested = true;
+    this.cancelReason = 'stop';
+    this.abort?.abort();
+    this.d.engine.clearStateGrant();
     await this.d.engine.interrupt();
     this.pending?.resolve(false);
     this.pauseWaiters.splice(0).forEach((r) => r());
@@ -171,8 +193,21 @@ export class AgentEngine {
 
   /** 제어권 인수: 에이전트 조작을 멈추고 사용자에게 브라우저를 넘긴다. */
   async takeOver(): Promise<void> {
-    this.d.engine.takeOver();
+    this.cancelReason = 'takeover';
+    this.abort?.abort();
+    this.d.engine.clearStateGrant();
     this.pending?.resolve(false);
+    // 제어권을 넘기기 전에 에이전트 권한으로 LMS 를 다시 읽는다. 넘긴 뒤에는 화면을 유지한다.
+    if (this.current) this.current.status = 'USER_CONTROL';
+    await new Promise((r) => setTimeout(r, 150));
+    if (this.current && this.d.engine.getState() === 'agent') {
+      const verdict = await this.verifyGoal(this.current.goal).catch(() => null);
+      if (verdict) {
+        this.current.verdict = verdict;
+        this.current.note = `제어권 인수. 현재 LMS 상태: ${verdict.evidence}`;
+      }
+    }
+    this.d.engine.takeOver();
     if (this.current && (this.current.status === 'RUNNING' || this.current.status === 'PAUSED' || this.current.status === 'WAITING_APPROVAL')) {
       await this.setStatus('USER_CONTROL', '사용자가 브라우저 제어권을 인수했습니다');
     }
@@ -181,6 +216,7 @@ export class AgentEngine {
   /** 제어권 반환: 기존 화면 참조는 이미 폐기되었고, 새 화면 상태를 기준으로 다시 시작한다. */
   async releaseControl(): Promise<void> {
     this.d.engine.releaseToAgent();
+    this.cancelReason = null;
     if (this.current?.status === 'USER_CONTROL') {
       await this.setStatus('RUNNING', '제어권이 반환되어 새 화면 상태를 기준으로 재개합니다');
       this.pauseWaiters.splice(0).forEach((r) => r());
@@ -212,6 +248,9 @@ export class AgentEngine {
         await this.waitIfPaused();
         if (this.stopRequested) break;
         if (((this.d.now ?? Date.now)() - started) > this.limits.taskTimeoutMs) {
+          this.cancelReason = 'timeout';
+          this.abort?.abort();
+          await this.d.engine.interrupt();
           await this.finishAfterCheck('BUDGET_EXHAUSTED', '작업 시간 상한에 도달했습니다');
           return;
         }
@@ -223,14 +262,35 @@ export class AgentEngine {
         await this.d.history.put(task);
         let completed: { text: string; toolCalls: ApiToolCall[]; providerState: unknown } | null = null;
         let failure = '';
+        this.abort = new AbortController();
+        const remain = this.limits.taskTimeoutMs - ((this.d.now ?? Date.now)() - started);
+        const timer = setTimeout(() => {
+          this.cancelReason = 'timeout';
+          this.abort?.abort();
+          void this.d.engine.interrupt();
+        }, Math.max(1, remain));
         try {
-          for await (const ev of this.d.client.stream({ model: this.d.model, turns, tools: this.toolSchemas(), maxOutputTokens: 800 })) {
+          for await (const ev of this.d.client.stream({ model: this.d.model, turns, tools: this.toolSchemas(), maxOutputTokens: 800, signal: this.abort.signal })) {
+            if (this.abort.signal.aborted) break;
             if (ev.type === 'completed') completed = { text: ev.text, toolCalls: ev.toolCalls, providerState: ev.providerState };
             else if (ev.type === 'failed') failure = `${ev.error.code ?? ''} ${ev.error.message}`.trim();
             else if (ev.type === 'incomplete') failure = `응답 미완료: ${ev.reason}`;
           }
         } catch (e) {
           failure = e instanceof Error ? e.message : '모델 호출 실패';
+        } finally {
+          clearTimeout(timer);
+        }
+        if (this.cancelReason === 'timeout') {
+          await this.finishAfterCheck('BUDGET_EXHAUSTED', '작업 시간 상한에 도달했습니다');
+          return;
+        }
+        if (this.stopRequested || this.cancelReason === 'pause' || this.cancelReason === 'takeover' || this.current?.status === 'PAUSED' || this.current?.status === 'USER_CONTROL') {
+          this.cancelReason = this.cancelReason === 'pause' || this.cancelReason === 'takeover' ? this.cancelReason : this.cancelReason;
+          if (this.stopRequested) break;
+          await this.waitIfPaused();
+          if (this.stopRequested) break;
+          continue;
         }
         if (!completed) {
           await this.finishAfterCheck('FAILED', `모델 호출 실패: ${failure || '완료 응답 없음'}`);
@@ -348,6 +408,8 @@ export class AgentEngine {
         await this.d.history.event({ taskId: task.id, type: 'approval', summary: '승인 후 화면 또는 대상이 바뀌어 승인을 무효화했습니다' });
         return fail('승인 이후 화면 또는 실행 대상이 변경되어 기존 승인이 무효화되었습니다. 다시 확인이 필요합니다');
       }
+      // 상태 변경 실행 직전에 1회용 허가를 남긴다. 허가 없이 클릭·로그인을 호출하면 브라우저 엔진이 거부한다.
+      this.d.engine.grantStateChange(again.fingerprint);
     }
 
     try {
@@ -399,7 +461,8 @@ export class AgentEngine {
         requestedAt: new Date().toISOString(),
         resolve: (approved) => {
           void this.d.history.event({ taskId: task.id, type: 'approval', summary: `${approved ? '승인' : '거부'}: ${subject.action} / 대상 ${subject.target}` });
-          void this.setStatus(this.stopRequested ? task.status : 'RUNNING');
+          const held = task.status === 'PAUSED' || task.status === 'USER_CONTROL' || this.stopRequested;
+          void this.setStatus(held ? task.status : 'RUNNING');
           resolve(approved ? { approved: true, reason: '' } : { approved: false, reason: this.stopRequested ? '작업이 중단되었습니다' : '사용자가 승인하지 않았습니다' });
         },
       };
@@ -423,23 +486,28 @@ export class AgentEngine {
       if (/\/login/.test(this.d.engine.currentUrl())) {
         const c = await this.d.credentials.load();
         if (!c) return { ok: false, evidence: '저장된 자격증명이 없어 확인할 수 없습니다' };
+        // 판정용 재로그인은 모델 요청이 아니라 앱이 수행한다.
+        this.d.engine.grantStateChange(`${this.d.engine.currentUrl()}|login`);
         const r = await this.d.engine.loginWith(c);
         if (!r.ok) return { ok: false, evidence: 'LMS 로그인에 실패해 확인할 수 없습니다' };
         await this.d.engine.navigate('/my');
       }
-      const snap = await this.d.engine.snapshot();
-      // 접근성 트리 요약에는 표의 셀 값이 빠질 수 있어 화면 텍스트를 함께 읽는다(앱 내부 확인용, 모델에 보내지 않음).
-      const text = `${snap.text} ${await this.d.engine.visibleText()}`;
+      const rows = await this.d.engine.readClassroom();
       if (goal.kind === 'enroll') {
-        const ok = text.includes(goal.courseTitle);
-        return { ok, evidence: ok ? `나의 강의실에서 "${goal.courseTitle}" 신청 내역 확인` : `나의 강의실에 "${goal.courseTitle}" 신청 내역 없음` };
+        const row = rows.find((r) => r.courseId === goal.courseId);
+        const ok = Boolean(row);
+        return { ok, evidence: ok ? `나의 강의실에서 과정 ${goal.courseId} (${row?.title ?? goal.courseTitle}) 신청 내역 확인` : `나의 강의실에 과정 ${goal.courseId} 신청 내역 없음` };
       }
       if (goal.kind === 'progress') {
-        const m = new RegExp(`${escapeRe(goal.courseTitle)}[^%]*?(\\d{1,3})%`).exec(text) ?? findRow(text, goal.courseTitle);
-        return m ? { ok: true, evidence: `"${goal.courseTitle}" 공식 진도율 ${m[1]}% (LMS 조회)` } : { ok: false, evidence: `"${goal.courseTitle}" 진도율을 찾지 못했습니다` };
+        const row = rows.find((r) => r.courseId === goal.courseId);
+        return row && row.progress >= 0
+          ? { ok: true, evidence: `과정 ${goal.courseId} 공식 진도율 ${row.progress}% (LMS 조회)` }
+          : { ok: false, evidence: `과정 ${goal.courseId} 진도율을 찾지 못했습니다` };
       }
-      const rec = this.lastDownloads.find((d) => d.isPdf);
-      return rec ? { ok: true, evidence: `PDF 다운로드 확인: ${rec.fileName} (${rec.bytes}바이트)` } : { ok: false, evidence: 'PDF 다운로드 기록이 없습니다' };
+      const rec = this.lastDownloads.find((d) => d.isPdf && d.courseId === goal.courseId);
+      return rec
+        ? { ok: true, evidence: `과정 ${goal.courseId} 이수증 PDF 확인: ${rec.fileName} (${rec.bytes}바이트). 내용 OCR 은 하지 않았습니다` }
+        : { ok: false, evidence: `과정 ${goal.courseId} 에 대응하는 PDF 다운로드 기록이 없습니다` };
     } finally {
       if (userControl) this.d.engine.takeOver();
       if (wasClosed) await this.d.engine.close().catch(() => undefined);
@@ -447,13 +515,3 @@ export class AgentEngine {
   }
 }
 
-function escapeRe(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-/** 표 텍스트에서 과정명 뒤 첫 백분율을 찾는다. */
-function findRow(text: string, title: string): RegExpExecArray | null {
-  const i = text.indexOf(title);
-  if (i < 0) return null;
-  return /(\d{1,3})%/.exec(text.slice(i, i + 200));
-}

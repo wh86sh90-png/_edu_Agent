@@ -1,16 +1,25 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import type { ModelClient } from '../api/types';
 import { BrowserEngine } from '../browser/engine';
 import { MockLms, newScenarioToken } from '../../mock-lms/server';
 import { AgentEngine, DEFAULT_AGENT_LIMITS, type AgentLimits } from './engine';
 import { LmsCredentialStore } from './credentials';
-import { HistoryStore } from './history';
+import { HistoryStore, type TaskGoal, type TaskRecord } from './history';
 import { SCENARIOS, type ScenarioId } from './scenarios';
 import { ScriptedModelClient } from './scriptedModel';
 import type { SecureStore } from '../security/secureStore';
 import type { AgentEnv, AgentStatusView } from '../../shared/agentIpc';
 
 const LIVE_REASON = '실제 OpenAI API 호출은 비용·요청 수 보고 후 별도 승인 전까지 사용할 수 없습니다.';
+
+/** M1 실제 모델 실행을 여는 별도 승인 표시. M0 API 게이트와 함께 열려야 한다. 기본값은 닫힘. */
+export const M1_LIVE_ENV = 'AI_LAB_ALLOW_M1_LIVE';
+export const M1_LIVE_VALUE = 'USER_APPROVED_COST';
+
+export function isM1LiveAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env[M1_LIVE_ENV] === M1_LIVE_VALUE;
+}
 
 function clampLimits(raw: Partial<AgentLimits>): AgentLimits {
   const n = (v: unknown, d: number, min: number, max: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, Math.floor(v))) : d);
@@ -23,6 +32,13 @@ function clampLimits(raw: Partial<AgentLimits>): AgentLimits {
   };
 }
 
+export interface LiveModelBinding {
+  /** 비용 승인과 게이트가 모두 열린 경우에만 true. 키를 읽기 전에 확인한다. */
+  allowed: () => boolean;
+  client: () => ModelClient;
+  model: string;
+}
+
 /** 앱 조립: 모의 LMS, 브라우저, 에이전트. 시나리오 토큰과 자격증명은 렌더러에 넘기지 않는다. */
 export class AgentRuntime {
   private lms: MockLms | null = null;
@@ -30,11 +46,13 @@ export class AgentRuntime {
   private agent: AgentEngine | null = null;
   private history: HistoryStore | null = null;
   private limits: AgentLimits = { ...DEFAULT_AGENT_LIMITS };
+  private starting = false;
   readonly credentials: LmsCredentialStore;
 
   constructor(
     private readonly userData: string,
     store: SecureStore,
+    private readonly live?: LiveModelBinding,
   ) {
     this.credentials = new LmsCredentialStore(store);
   }
@@ -65,13 +83,22 @@ export class AgentRuntime {
     await this.lms?.stop().catch(() => undefined);
   }
 
+  private busy(): boolean {
+    return this.starting || (this.agent?.isRunning() ?? false);
+  }
+
+  private assertIdle(): void {
+    if (this.busy()) throw new Error('이미 실행 중인 작업이 있습니다');
+  }
+
   async env(): Promise<AgentEnv> {
+    const liveOpen = this.live?.allowed() === true;
     return {
       lmsOrigin: this.lms?.origin ?? '',
       credentialsSaved: await this.credentials.saved().catch(() => false),
       limits: { ...this.limits },
-      liveModelAllowed: false,
-      liveModelReason: LIVE_REASON,
+      liveModelAllowed: liveOpen,
+      liveModelReason: liveOpen ? '실제 모델 실행이 승인되어 있습니다. 키 값은 화면에 표시하지 않습니다.' : LIVE_REASON,
       scenarios: Object.values(SCENARIOS).map((s) => ({ id: s.id, title: s.title })),
     };
   }
@@ -90,29 +117,81 @@ export class AgentRuntime {
     return { ...this.limits };
   }
 
-  async startMock(id: unknown): Promise<void> {
-    if (id !== 'A' && id !== 'B' && id !== 'C' && id !== 'D' && id !== 'E') throw new Error('알 수 없는 시나리오');
-    if (!this.lms || !this.engine || !this.history) throw new Error('에이전트가 준비되지 않았습니다');
-    if (!(await this.credentials.saved())) throw new Error('가상 계정 자격증명을 먼저 저장하세요');
-    const scenario = SCENARIOS[id as ScenarioId];
-    const model = new ScriptedModelClient(scenario.steps);
+  private attach(client: ModelClient, model: string): AgentEngine {
+    if (!this.engine || !this.history) throw new Error('에이전트가 준비되지 않았습니다');
     this.agent = new AgentEngine({
-      client: model,
-      model: 'scripted-mock',
+      client,
+      model,
       engine: this.engine,
       credentials: this.credentials,
       history: this.history,
       limits: this.limits,
     });
-    await this.agent.start(scenario.request, scenario.goal);
+    return this.agent;
   }
 
-  startLive(): never {
-    throw new Error(LIVE_REASON);
+  async startMock(id: unknown): Promise<void> {
+    this.assertIdle();
+    if (id !== 'A' && id !== 'B' && id !== 'C' && id !== 'D' && id !== 'E') throw new Error('알 수 없는 시나리오');
+    if (!this.lms || !this.engine || !this.history) throw new Error('에이전트가 준비되지 않았습니다');
+    if (!(await this.credentials.saved())) throw new Error('가상 계정 자격증명을 먼저 저장하세요');
+    this.starting = true;
+    try {
+      const scenario = SCENARIOS[id as ScenarioId];
+      const agent = this.attach(new ScriptedModelClient(scenario.steps), 'scripted-mock');
+      await agent.start(scenario.request, scenario.goal, scenario.id);
+    } finally {
+      this.starting = false;
+    }
   }
 
-  pause(): void {
-    this.agent?.pause();
+  /**
+   * 실제 OpenAI 모델 실행. 도구 순서를 재생하지 않고 모델이 화면을 보고 도구를 고른다.
+   * 승인 표시가 없으면 클라이언트를 만들지 않고 키도 읽지 않는다.
+   */
+  async startLive(request: unknown, goal: unknown): Promise<void> {
+    this.assertIdle();
+    if (!this.live?.allowed()) throw new Error(LIVE_REASON);
+    if (typeof request !== 'string') throw new Error('요청은 문자열이어야 합니다');
+    const parsed = parseGoal(goal);
+    if (!(await this.credentials.saved())) throw new Error('가상 계정 자격증명을 먼저 저장하세요');
+    this.starting = true;
+    try {
+      const agent = this.attach(this.live.client(), this.live.model);
+      await agent.start(request, parsed);
+    } finally {
+      this.starting = false;
+    }
+  }
+
+  recovering(): TaskRecord[] {
+    return this.history?.all().filter((t) => t.status === 'RECOVERING') ?? [];
+  }
+
+  async resumeRecovered(taskId: unknown): Promise<void> {
+    this.assertIdle();
+    if (typeof taskId !== 'string') throw new Error('작업 ID 가 올바르지 않습니다');
+    const t = this.history?.get(taskId);
+    if (!t || t.status !== 'RECOVERING') throw new Error('복구 대기 중인 작업이 아닙니다');
+    this.starting = true;
+    try {
+      let agent: AgentEngine;
+      if (t.scenarioId && t.scenarioId in SCENARIOS) {
+        const scenario = SCENARIOS[t.scenarioId as ScenarioId];
+        agent = this.attach(new ScriptedModelClient(scenario.steps), 'scripted-mock');
+      } else if (this.live?.allowed()) {
+        agent = this.attach(this.live.client(), this.live.model);
+      } else {
+        throw new Error('실제 모델 작업은 비용 승인 후에만 복구 재개할 수 있습니다');
+      }
+      await agent.resumeRecovered(taskId);
+    } finally {
+      this.starting = false;
+    }
+  }
+
+  async pause(): Promise<void> {
+    await this.agent?.pause();
   }
   resume(): void {
     this.agent?.resume();
@@ -138,8 +217,20 @@ export class AgentRuntime {
       task: s.task,
       pendingApproval: s.pendingApproval ? { id: s.pendingApproval.id, tool: s.pendingApproval.tool, subject: { target: s.pendingApproval.subject.target, action: s.pendingApproval.subject.action }, requestedAt: s.pendingApproval.requestedAt } : null,
       browser: s.browser,
-      downloads: s.downloads.map((d) => ({ fileName: d.fileName, bytes: d.bytes, isPdf: d.isPdf })),
+      downloads: s.downloads.map((d) => ({ fileName: d.fileName, bytes: d.bytes, isPdf: d.isPdf, courseId: d.courseId })),
       events: events.map((e) => ({ at: e.at, type: e.type, summary: e.summary })),
+      recovering: this.recovering().map((t) => ({ id: t.id, request: t.request, status: t.status, ...(t.note ? { note: t.note } : {}) })),
+      busy: this.busy(),
     };
   }
+}
+
+function parseGoal(raw: unknown): TaskGoal {
+  if (typeof raw !== 'object' || raw === null) throw new Error('업무 목표가 없습니다');
+  const g = raw as { kind?: unknown; courseId?: unknown; courseTitle?: unknown };
+  if (g.kind === 'none') return { kind: 'none' };
+  if ((g.kind === 'enroll' || g.kind === 'progress' || g.kind === 'certificate') && typeof g.courseId === 'string' && /^[A-Z]-\d{3}$/.test(g.courseId) && typeof g.courseTitle === 'string' && g.courseTitle.length > 0 && g.courseTitle.length <= 80) {
+    return { kind: g.kind, courseId: g.courseId, courseTitle: g.courseTitle };
+  }
+  throw new Error('업무 목표는 과정 ID 와 과정명이 필요합니다');
 }
