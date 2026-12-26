@@ -31,7 +31,8 @@ describe('[MOCK] 검증 항목 러너 (항목 1~9 기록 로직)', () => {
     expect((await runner.run('stream')).row?.status).toBe('PASS');
     mock.scenario = 'image_echo';
     const img = await runner.run('image');
-    expect(img.summary).toBe('IMAGE-RECEIVED');
+    expect(img.summary).toBe('IMAGE-RECEIVED 빨강');
+    expect(img.row?.status).toBe('PASS');
     mock.scenario = 'tool_call';
     const tools = await runner.run('tools');
     expect(tools.summary).toContain('72%');
@@ -73,6 +74,32 @@ describe('[MOCK] 검증 항목 러너 (항목 1~9 기록 로직)', () => {
     await runner.signIn();
     mock.revokeStatus = 500;
     expect((await runner.signOut()).status).toBe('FAIL');
+  });
+});
+
+describe('[MOCK] 모델 선택·요청 수', () => {
+  it('모델 목록은 한 번만 조회하고 이후 호출에서 재사용한다', async () => {
+    await runner.signIn();
+    const before = mock.modelsCalls;
+    await runner.run('models');
+    await runner.run('text');
+    await runner.run('stream');
+    expect(mock.modelsCalls - before).toBe(1);
+  });
+
+  it('지정 모델이 목록에 없으면 다른 모델로 대체하지 않고 실패한다', async () => {
+    await runner.signIn();
+    const strict = new LabRunner({ provider: h.provider, results, evidence: 'MOCK', processStartedAt: startedAt, preferredModel: 'not-listed' });
+    const before = mock.responsesBodies.length;
+    await expect(strict.run('text')).rejects.toThrow(/목록에 없/);
+    expect(mock.responsesBodies.length).toBe(before);
+  });
+
+  it('지정 모델이 있으면 그 모델로 요청한다', async () => {
+    await runner.signIn();
+    const pinned = new LabRunner({ provider: h.provider, results, evidence: 'MOCK', processStartedAt: startedAt, preferredModel: 'mock-model-a' });
+    await pinned.run('text');
+    expect(mock.responsesBodies.at(-1)).toMatchObject({ model: 'mock-model-a' });
   });
 });
 

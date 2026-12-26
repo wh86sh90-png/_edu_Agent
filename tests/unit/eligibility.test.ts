@@ -2,11 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { ELIGIBILITY_MATRIX } from '../../src/shared/eligibility';
 
 describe('적격성 매트릭스 일관성', () => {
-  it('3개 공급사 × 2개 연동 방식이 모두 존재한다', () => {
+  it('3개 공급사 × 2개 연동 방식(6행)이 모두 존재한다', () => {
     const keys = new Set(ELIGIBILITY_MATRIX.map((r) => `${r.provider}/${r.mode}`));
-    for (const p of ['openai-chatgpt', 'anthropic-claude', 'google-gemini']) {
-      expect(keys.has(`${p}/direct-model`) || keys.has(`${p}/agent-runtime`)).toBe(true);
-    }
+    expect(ELIGIBILITY_MATRIX).toHaveLength(6);
+    expect(keys.size).toBe(6);
+    expect(keys.has('openai-chatgpt/direct-model')).toBe(true);
+    expect(keys.has('openai-chatgpt/agent-runtime')).toBe(true);
     expect(keys.has('anthropic-claude/direct-model')).toBe(true);
     expect(keys.has('anthropic-claude/agent-runtime')).toBe(true);
     expect(keys.has('google-gemini/direct-model')).toBe(true);

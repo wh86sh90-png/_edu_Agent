@@ -62,7 +62,7 @@ describe('[MOCK] 모델 목록 / 추론 / 스트리밍', () => {
         input: [{ role: 'user', content: [{ type: 'input_text', text: '이 이미지를 설명' }, { type: 'input_image', image_url: png }] }],
       }),
     );
-    expect(ev.at(-1)).toMatchObject({ type: 'completed', text: 'IMAGE-RECEIVED' });
+    expect(ev.at(-1)).toMatchObject({ type: 'completed', text: 'IMAGE-RECEIVED 빨강' });
   });
 
   it.each(['namespace', 'additional_tools'] as const)('도구 호출 루프(%s): 가상 진도율 72% 를 모델 응답에 반영', async (variant) => {

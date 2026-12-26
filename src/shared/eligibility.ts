@@ -35,6 +35,25 @@ export const ELIGIBILITY_MATRIX: readonly EligibilityRow[] = [
     checkedAt: CHECKED_AT,
   },
   {
+    provider: 'openai-chatgpt',
+    mode: 'agent-runtime',
+    label: 'OpenAI ChatGPT — Codex app-server(stdio) + 앱이 갱신·전달하는 ChatGPT 플랜 토큰',
+    authTechnical: {
+      verdict: 'CONDITIONAL',
+      evidence: 'DOC',
+      summary:
+        '같은 프로그램 범위에서 "directly and through Codex app-server" 로 문서화. 단 앱이 토큰을 갱신해 app-server 에 전달하는 구조라 Claude/Antigravity 처럼 런타임이 자격증명을 소유하는 방식과 다르다. M0 에서는 구현하지 않았다.',
+    },
+    actualOperation: { verdict: 'NOT_TESTED', evidence: 'DOC', summary: '미구현·미실행.' },
+    institutionalDeployment: {
+      verdict: 'WRITTEN_CONFIRMATION_REQUIRED',
+      evidence: 'DOC',
+      summary: '직접 모델 호출과 동일하게 기관용 서비스 적격성은 원문에 없어 OpenAI 서면 확인이 필요하다.',
+    },
+    sources: ['https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations'],
+    checkedAt: CHECKED_AT,
+  },
+  {
     provider: 'anthropic-claude',
     mode: 'direct-model',
     label: 'Anthropic Claude — 직접 구독 OAuth 모델 호출',

@@ -2,12 +2,9 @@ import type { ResultRow, RunKind, RunOutput } from '../../shared/ipc';
 import type { Evidence } from '../../shared/types';
 import type { ModelProvider, StreamEvent } from '../providers/types';
 import { PLAN_USAGE_SCOPE } from '../providers/openai-chatgpt/config';
+import { makeBarChartPngDataUrl } from './syntheticImage';
 import { runTrainingProgressToolLoop } from './toolLoop';
 import type { ResultStore } from './results';
-
-/** 1x1 PNG(가상 이미지). 실제 사용자 이미지/개인정보를 쓰지 않는다. */
-export const VIRTUAL_PNG_DATA_URL =
-  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
 type Streamer = ModelProvider & {
   stream(req: Parameters<ModelProvider['stream']>[0], opts?: { toolVariant?: 'namespace' | 'additional_tools' }): AsyncIterable<StreamEvent>;
@@ -19,6 +16,8 @@ export interface RunnerDeps {
   /** 공식 엔드포인트를 쓰는 앱 실행은 LIVE, 모의 서버를 쓰는 테스트는 MOCK */
   evidence: Extract<Evidence, 'LIVE' | 'MOCK'>;
   processStartedAt: number;
+  /** 사용자가 지정한 모델 슬러그(미지정 시 목록의 첫 모델). 목록에 없으면 오류이며 임의로 다른 모델로 대체하지 않는다. */
+  preferredModel?: string;
 }
 
 /**
@@ -28,11 +27,25 @@ export interface RunnerDeps {
 export class LabRunner {
   constructor(private readonly d: RunnerDeps) {}
 
+  private chosenModel: string | undefined;
+
   private async pick(): Promise<string> {
+    if (this.chosenModel) return this.chosenModel;
     const models = await this.d.provider.listModels();
-    const first = models[0];
-    if (!first) throw new Error('사용 가능한 모델이 없습니다');
-    return first.slug;
+    return this.choose(models.map((m) => m.slug));
+  }
+
+  private choose(slugs: string[]): string {
+    const wanted = this.d.preferredModel;
+    if (wanted) {
+      if (!slugs.includes(wanted)) throw new Error('지정한 모델이 사용 가능한 모델 목록에 없습니다');
+      this.chosenModel = wanted;
+    } else {
+      const first = slugs[0];
+      if (!first) throw new Error('사용 가능한 모델이 없습니다');
+      this.chosenModel = first;
+    }
+    return this.chosenModel;
   }
 
   async signIn(): Promise<ResultRow> {
@@ -58,6 +71,7 @@ export class LabRunner {
     switch (kind) {
       case 'models': {
         const models = await this.d.provider.listModels();
+        if (models.length > 0) this.choose(models.map((m) => m.slug));
         const row = await this.d.results.record(2, models.length > 0 ? 'PASS' : 'FAIL', this.d.evidence, `표시 가능 모델 ${models.length}개`);
         return { summary: models.map((m) => m.slug).join(', ') || '(없음)', row };
       }
@@ -65,13 +79,14 @@ export class LabRunner {
         const model = await this.pick();
         let text = '';
         let done = false;
-        for await (const ev of this.d.provider.stream({ model, input: [{ role: 'user', content: '한 문장으로 "연결 확인"이라고만 답하세요.' }] })) {
+        for await (const ev of this.d.provider.stream({ model, input: [{ role: 'user', content: '정확히 OK-M0 라고만 답하세요.' }] })) {
           if (ev.type === 'completed') {
             done = true;
             text = ev.text;
           }
         }
-        const row = await this.d.results.record(3, done && text.length > 0 ? 'PASS' : 'FAIL', this.d.evidence, `완료=${done}, 응답 길이=${text.length}`);
+        const ok = done && text.includes('OK-M0');
+        const row = await this.d.results.record(3, ok ? 'PASS' : 'FAIL', this.d.evidence, `완료=${done}, 기대 문자열 포함=${text.includes('OK-M0')}`);
         return { summary: text, row };
       }
       case 'stream': {
@@ -91,14 +106,15 @@ export class LabRunner {
         let done = false;
         for await (const ev of this.d.provider.stream({
           model,
-          input: [{ role: 'user', content: [{ type: 'input_text', text: '이 이미지의 색을 한 단어로 답하세요.' }, { type: 'input_image', image_url: VIRTUAL_PNG_DATA_URL }] }],
+          input: [{ role: 'user', content: [{ type: 'input_text', text: '이 막대 차트에서 가장 높은 막대의 색을 한 단어로 답하세요.' }, { type: 'input_image', image_url: makeBarChartPngDataUrl() }] }],
         })) {
           if (ev.type === 'completed') {
             done = true;
             text = ev.text;
           }
         }
-        const row = await this.d.results.record(5, done && text.length > 0 ? 'PASS' : 'FAIL', this.d.evidence, `완료=${done}, 응답 길이=${text.length}`);
+        const correct = /빨강|빨간|red/i.test(text);
+        const row = await this.d.results.record(5, done && correct ? 'PASS' : 'FAIL', this.d.evidence, `완료=${done}, 기대 답(빨강) 포함=${correct}`);
         return { summary: text, row };
       }
       case 'tools': {

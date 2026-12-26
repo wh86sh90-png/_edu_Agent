@@ -336,7 +336,7 @@ export class MockOpenAI {
         ]);
       case 'image_echo': {
         const hasImage = JSON.stringify(input).includes('"input_image"');
-        return this.sse(res, [delta(hasImage ? 'IMAGE-RECEIVED' : 'NO-IMAGE'), completed]);
+        return this.sse(res, [delta(hasImage ? 'IMAGE-RECEIVED 빨강' : 'NO-IMAGE'), completed]);
       }
       case 'tool_call': {
         const output = input.find((i) => i.type === 'function_call_output');

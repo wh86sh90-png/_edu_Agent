@@ -63,7 +63,13 @@ async function main(): Promise<void> {
   });
   const results = new ResultStore(join(userData, 'results', 'chatgpt.local.json'));
   await results.load();
-  const runner = new LabRunner({ provider, results, evidence: 'LIVE', processStartedAt });
+  const runner = new LabRunner({
+    provider,
+    results,
+    evidence: 'LIVE',
+    processStartedAt,
+    ...(process.env.AI_LAB_MODEL ? { preferredModel: process.env.AI_LAB_MODEL } : {}),
+  });
 
   const win = await createWindow();
   registerIpc({
