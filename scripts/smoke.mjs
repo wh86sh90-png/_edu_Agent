@@ -99,6 +99,13 @@ try {
   check('알 수 없는 공급사 거부', apiBad.ok === false);
   check('API 추론 버튼 비활성', await evaluate(`[...document.querySelectorAll('.api-conn button')].filter(b=>b.textContent==='텍스트 추론').every(b=>b.disabled) && document.querySelectorAll('.api-conn button').length > 0`));
   check('키 입력란은 비밀번호형이고 비어 있음', await evaluate(`[...document.querySelectorAll('.api-conn input')].every(i=>i.type==='password' && i.value==='')`));
+  check('M1 에이전트 패널 표시', text.includes('M1 브라우저 에이전트') && text.includes('실제 OpenAI API'));
+  check('preload API 노출(agentLab, 자격증명 읽기 없음)', (await evaluate('Object.keys(window.agentLab).sort().join()')) === 'decide,env,pause,release,resume,resumeRecovered,saveCredentials,setLimits,startLive,startMock,status,stop,takeOver');
+  const agentEnv = await evaluate('window.agentLab.env()');
+  check('실제 모델 실행 잠금', agentEnv && agentEnv.ok === true && agentEnv.value.liveModelAllowed === false);
+  const live = await evaluate("window.agentLab.startLive('신청', { kind: 'enroll', courseId: 'C-101', courseTitle: '개인정보 보호 교육' })");
+  check('실제 모델 실행 버튼 비활성', await evaluate(`[...document.querySelectorAll('.agent-panel button')].find(b=>b.textContent.includes('실제 모델')).disabled`));
+  check('실제 API 호출 시작 거부', live.ok === false && String(live.error).includes('승인'));
   const shot = process.argv[2];
   if (shot) {
     const r = await send('Page.captureScreenshot', { format: 'png' });

@@ -1,6 +1,8 @@
 import type { IpcOutcome, LabEnv, ResultRow, RunKind, RunOutput } from '../shared/ipc';
 import type { SessionSummary } from '../shared/types';
 import type { ApiEnv, ApiResultRow, ApiRunKind, ApiVendorId } from '../shared/apiIpc';
+import type { AgentEnv, AgentStatusView } from '../shared/agentIpc';
+import type { IpcOutcome as AgentOutcome } from '../shared/ipc';
 
 export interface LabApi {
   env(): Promise<LabEnv>;
@@ -22,9 +24,26 @@ export interface ApiLabApi {
   results(vendor: ApiVendorId): Promise<ApiResultRow[]>;
 }
 
+export interface AgentLabApi {
+  env(): Promise<AgentOutcome<AgentEnv>>;
+  saveCredentials(userId: string, password: string): Promise<AgentOutcome<void>>;
+  startMock(id: string): Promise<AgentOutcome<void>>;
+  startLive(request: string, goal: { kind: string; courseId?: string; courseTitle?: string }): Promise<AgentOutcome<void>>;
+  resumeRecovered(taskId: string): Promise<AgentOutcome<void>>;
+  pause(): Promise<AgentOutcome<void>>;
+  resume(): Promise<AgentOutcome<void>>;
+  stop(): Promise<AgentOutcome<void>>;
+  takeOver(): Promise<AgentOutcome<void>>;
+  release(): Promise<AgentOutcome<void>>;
+  decide(id: string, approved: boolean): Promise<AgentOutcome<boolean>>;
+  status(): Promise<AgentOutcome<AgentStatusView>>;
+  setLimits(limits: Record<string, number>): Promise<AgentOutcome<AgentEnv['limits']>>;
+}
+
 declare global {
   interface Window {
     lab: LabApi;
     apiLab: ApiLabApi;
+    agentLab: AgentLabApi;
   }
 }

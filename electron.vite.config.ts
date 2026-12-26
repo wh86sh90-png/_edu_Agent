@@ -4,7 +4,7 @@ import { defineConfig } from 'electron-vite';
 
 export default defineConfig({
   main: {
-    build: { rollupOptions: { input: { index: resolve('src/main/index.ts') } } },
+    build: { rollupOptions: { input: { index: resolve('src/main/index.ts') }, external: ['playwright-core'] } },
   },
   preload: {
     build: {

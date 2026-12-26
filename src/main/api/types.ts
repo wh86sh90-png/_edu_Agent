@@ -31,6 +31,8 @@ export interface ApiChatRequest {
   turns: ApiTurn[];
   tools?: ApiToolDefinition[];
   maxOutputTokens: number;
+  /** 중단·일시정지·시간 초과 시 진행 중 모델 요청을 취소한다. */
+  signal?: AbortSignal;
 }
 
 export interface ApiUsage {

@@ -12,8 +12,15 @@ import { createApiConnections } from './api/connections';
 import { ApiResultStore, registerApiIpc } from './api/apiIpc';
 import { ApiKeyStore } from './credentials/apiKeyStore';
 import { isApiVendorAllowed } from './live/apiGate';
+import { ApiBudget } from './net/apiBudget';
+import { createApiFetch } from './net/apiFetch';
+import { OpenAiApiClient, OPENAI_API_HOST, classifyOpenAiApi } from './api/openaiApiClient';
+import { worstCaseForBody } from './api/requestCost';
+import { isM1LiveAllowed } from './agent/runtime';
 import { SafeLogger } from './security/logger';
 import { SecureStore } from './security/secureStore';
+import { registerAgentIpc } from './agent/agentIpc';
+import { AgentRuntime } from './agent/runtime';
 
 const processStartedAt = Date.now();
 const log = new SafeLogger('main');
@@ -84,7 +91,31 @@ async function main(): Promise<void> {
   const apiKeys = new ApiKeyStore(apiKeyStore);
   const apiConnections = createApiConnections({ userData, keys: apiKeys, isOpen: (v) => isApiVendorAllowed(v) });
 
+  const lmsStore = new SecureStore(join(userData, 'lms-credentials'), encryptor);
+  // M1 실제 모델 경로. M0 연결 예산(8회)과 파일을 분리한다. 승인 전에는 client() 가 호출되지 않는다.
+  const m1Budget = new ApiBudget(join(userData, 'lab', 'api-budget.m1-openai.json'), { maxRequests: 80, maxCatalogRequests: 0, maxCostUsd: 0.2 });
+  const agentRuntime = new AgentRuntime(userData, lmsStore, {
+    allowed: () => isM1LiveAllowed() && isApiVendorAllowed('openai'),
+    model: 'gpt-6-luna',
+    client: () => {
+      const fetch = createApiFetch({
+        budget: m1Budget,
+        isOpen: () => isM1LiveAllowed() && isApiVendorAllowed('openai'),
+        worstCaseMicroUsd: (b) => worstCaseForBody(b),
+        vendor: 'openai',
+        allowedRemoteHosts: [OPENAI_API_HOST],
+        classify: classifyOpenAiApi,
+      });
+      return new OpenAiApiClient({ fetch, budget: m1Budget, loadKey: () => apiKeys.load('openai') });
+    },
+  });
+  await agentRuntime.start();
+  app.on('before-quit', () => {
+    void agentRuntime.stop();
+  });
+
   const win = await createWindow();
+  registerAgentIpc(agentRuntime, (e) => e.sender === win.webContents);
   registerApiIpc({
     connections: apiConnections,
     keys: apiKeys,
