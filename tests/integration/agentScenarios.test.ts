@@ -113,6 +113,30 @@ describe('에이전트 통합 (MOCK, 실제 API 호출 없음)', () => {
     expect(h.agent.status().task?.note ?? '').toMatch(/시간 상한/);
   });
 
+  it('도구 대기가 작업 상한에 맞춰 끝나면 다음 모델 응답으로 성공 처리하지 않는다', async () => {
+    const started = Date.now();
+    let nearDeadline = false;
+    h = await openHarness(
+      [
+        { calls: [{ name: 'browser_launch', arguments: {} }] },
+        { calls: [{ name: 'navigate', arguments: { path: '/courses' } }] },
+        { text: '끝' },
+      ],
+      { taskTimeoutMs: 1_500, toolTimeoutMs: 8_000 },
+      () => (nearDeadline ? started + 1_499 : Date.now()),
+    );
+    const stream = h.model.stream.bind(h.model);
+    h.model.stream = async function* (req) {
+      if (h!.model.calls >= 1) nearDeadline = true;
+      yield* stream(req);
+    };
+    await h.sc.flags({ latencyMs: 4_000 });
+    await h.agent.start('로그인 화면으로 이동', { kind: 'none' });
+    expect(await waitDone(h)).toBe('BUDGET_EXHAUSTED');
+    expect(h.agent.status().task?.note ?? '').toMatch(/시간 상한/);
+    expect(h.model.calls).toBe(2);
+  });
+
   it('다운로드 도구로 수강 신청 버튼을 누르면 거부되고 신청되지 않는다', async () => {
     h = await openHarness([]);
     await h.engine.launch();
