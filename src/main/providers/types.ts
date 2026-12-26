@@ -95,16 +95,24 @@ export interface ToolDefinition {
   parameters: Record<string, unknown>;
 }
 
-/** 모델 직접 호출 방식 (예: Responses API). 인증정보를 앱(main 프로세스)이 보관한다. */
-export interface ModelProvider extends ProviderBase {
-  readonly mode: 'direct-model';
+/** 인증 수명주기. 추론 호출과 분리한다. */
+export interface CredentialSession {
   signIn(opts?: { newProfile?: boolean }): Promise<SessionSummary>;
   getSession(): Promise<SessionSummary>;
-  refresh(): Promise<SessionSummary>;
   signOut(): Promise<SignOutResult>;
+  usageInfo(): Promise<UsageInfo>;
+}
+
+/** 모델 추론. 인증 방식(구독 OAuth 또는 API Key)을 드러내지 않는다. */
+export interface InferenceClient {
   listModels(): Promise<ModelInfo[]>;
   stream(req: StreamRequest): AsyncIterable<StreamEvent>;
-  usageInfo(): Promise<UsageInfo>;
+}
+
+/** 모델 직접 호출 방식 (예: Responses API). 인증정보를 앱(main 프로세스)이 보관한다. */
+export interface ModelProvider extends ProviderBase, CredentialSession, InferenceClient {
+  readonly mode: 'direct-model';
+  refresh(): Promise<SessionSummary>;
   normalizeError(e: unknown): ProviderError;
 }
 

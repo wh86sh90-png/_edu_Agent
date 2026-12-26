@@ -1,16 +1,12 @@
+import { ProviderHttpError } from '../../core/errors';
 import type { FetchLike } from '../../net/http';
-import type { ModelInfo, ProviderError, StreamEvent, StreamRequest } from '../types';
+import type { ModelInfo, StreamEvent, StreamRequest } from '../types';
 import type { OpenAIEndpoints } from './config';
 import { normalizeOpenAIError } from './errors';
 import { buildResponsesRequest, type ToolVariant } from './responsesRequest';
 import { parseSse } from './sse';
 
-export class ProviderHttpError extends Error {
-  constructor(readonly normalized: ProviderError) {
-    super(normalized.message);
-    this.name = 'ProviderHttpError';
-  }
-}
+export { ProviderHttpError };
 
 async function readErrorBody(res: Response): Promise<unknown> {
   const text = await res.text().catch(() => '');

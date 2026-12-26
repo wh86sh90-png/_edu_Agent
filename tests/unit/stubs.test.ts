@@ -100,4 +100,11 @@ describe('금지 방식 정적 검사 (src/)', () => {
     }
     expect(hits).toEqual([]);
   });
+
+  it('구독 워크플로우와 IPC 는 구독 모듈과 API 어댑터를 import 하지 않는다', () => {
+    const bounded = files.filter((f) => f.includes(`${join('src', 'main', 'lab')}`) || f.endsWith(join('src', 'main', 'ipc.ts')));
+    expect(bounded.length).toBeGreaterThan(2);
+    const hits = bounded.filter((f) => /providers\/openai-chatgpt|api\/(openaiApiClient|anthropicApiClient|geminiApiClient)/.test(readFileSync(f, 'utf8')));
+    expect(hits).toEqual([]);
+  });
 });

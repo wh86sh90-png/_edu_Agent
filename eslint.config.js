@@ -15,9 +15,13 @@ export default tseslint.config(
   },
   { files: ['scripts/**/*.mjs'], rules: { 'no-console': 'off' }, languageOptions: { globals: { process: 'readonly', console: 'readonly', fetch: 'readonly', WebSocket: 'readonly' } } },
   {
-    // 구독 워크플로우(lab/runner.ts, lab/toolLoop.ts)와 도구 정의(tools/)의 공급사 타입 import 는 아직 남아 있다(구현계획 10 문서 5장 3·4번).
     files: ['src/main/api/apiLab.ts'],
     rules: restrict([{ group: [...PROVIDER_IMPL, '**/providers/**', '**/credentials/**', '**/net/**', '**/live/**', 'electron'], message: '워크플로우는 공급사·인증·전송 모듈을 직접 import 하지 않는다' }]),
+  },
+  {
+    // 구독 워크플로우와 IPC 는 구독 모듈 내부와 API 어댑터 내부를 import 하지 않는다. 조립은 main/index.ts 만 한다.
+    files: ['src/main/lab/**/*.ts', 'src/main/ipc.ts'],
+    rules: restrict([{ group: ['**/providers/openai-chatgpt/**', '**/api/openaiApiClient', '**/api/anthropicApiClient', '**/api/geminiApiClient', '**/api/**'], message: '구독 워크플로우와 IPC 는 공급사 구현을 직접 import 하지 않는다' }]),
   },
   {
     files: ['src/main/api/apiIpc.ts'],

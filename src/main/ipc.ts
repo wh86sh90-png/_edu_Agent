@@ -4,14 +4,14 @@ import { LIVE_CONSENT_ENV, isLiveAllowed } from './live/gate';
 import type { LabRunner } from './lab/runner';
 import type { ResultStore } from './lab/results';
 import type { InferenceBudget } from './net/inferenceBudget';
-import type { OpenAIChatGPTProvider } from './providers/openai-chatgpt/adapter';
+import type { ModelProvider } from './providers/types';
 import type { SecureStore } from './security/secureStore';
 import type { SafeLogger } from './security/logger';
 import type { SessionSummary } from '../shared/types';
-import { describeProviderError } from './providers/openai-chatgpt/errors';
+import { describeProviderError } from './core/errors';
 
 export interface IpcDeps {
-  provider: OpenAIChatGPTProvider;
+  provider: ModelProvider;
   runner: LabRunner;
   results: ResultStore;
   store: SecureStore;

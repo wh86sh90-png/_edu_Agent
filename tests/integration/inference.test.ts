@@ -67,7 +67,8 @@ describe('[MOCK] 모델 목록 / 추론 / 스트리밍', () => {
 
   it.each(['namespace', 'additional_tools'] as const)('도구 호출 루프(%s): 가상 진도율 72% 를 모델 응답에 반영', async (variant) => {
     mock.scenario = 'tool_call';
-    const r = await runTrainingProgressToolLoop(h.provider, { model: 'mock-model-a', prompt: 'EMP-0001 의 SAFETY-101 진도율은?', toolVariant: variant });
+    h.provider.setToolVariant(variant);
+    const r = await runTrainingProgressToolLoop(h.provider, { model: 'mock-model-a', prompt: 'EMP-0001 의 SAFETY-101 진도율은?' });
     expect(r.toolCalls).toHaveLength(1);
     expect(r.toolCalls[0]!.name).toBe('get_training_progress');
     expect(r.finalText).toContain('72%');

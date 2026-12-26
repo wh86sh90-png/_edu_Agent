@@ -119,13 +119,4 @@ export function normalizeOpenAIError(input: RawErrorInput): ProviderError {
   };
 }
 
-/** 화면 표시용 요약. 코드·상태·param·마스킹된 사유·요청 ID 만 포함한다(토큰, 계정 정보 없음). */
-export function describeProviderError(n: ProviderError): string {
-  const parts: string[] = [];
-  if (n.code) parts.push(`code=${n.code}`);
-  if (n.status !== undefined) parts.push(`HTTP ${n.status}`);
-  if (n.param) parts.push(`param=${n.param}`);
-  if (n.detail) parts.push(`사유=${n.detail}`);
-  if (n.requestId) parts.push(`요청 ID=${n.requestId}`);
-  return parts.length > 0 ? `${n.message} (${parts.join(', ')})` : n.message;
-}
+export { describeProviderError } from '../../core/errors';

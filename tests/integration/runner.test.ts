@@ -15,7 +15,7 @@ let h: Harness;
 let results: ResultStore;
 let runner: LabRunner;
 const mkRunner = (extra: Partial<ConstructorParameters<typeof LabRunner>[0]> = {}): LabRunner =>
-  new LabRunner({ provider: h.provider, results, evidence: 'MOCK', processStartedAt: startedAt, budget: h.budget, ...extra });
+  new LabRunner({ session: h.provider, inference: h.provider, results, evidence: 'MOCK', processStartedAt: startedAt, budget: h.budget, ...extra });
 const startedAt = Date.now() - 60_000;
 
 beforeEach(async () => {
@@ -74,7 +74,8 @@ describe('[MOCK] 검증 항목 러너 (항목 1~9 기록 로직)', () => {
     expect(same.row).toBeUndefined();
     expect(results.get(7)).toBeUndefined();
 
-    const later = mkRunner({ provider: h.makeProvider(), processStartedAt: Date.now() + 1000 });
+    const restarted = h.makeProvider();
+    const later = mkRunner({ session: restarted, inference: restarted, processStartedAt: Date.now() + 1000 });
     const r = await later.run('persistence');
     expect(r.row?.status).toBe('PASS');
   });

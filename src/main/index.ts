@@ -70,7 +70,8 @@ async function main(): Promise<void> {
   const results = new ResultStore(join(userData, 'results', 'chatgpt.local.json'));
   await results.load();
   const runner = new LabRunner({
-    provider,
+    session: provider,
+    inference: provider,
     results,
     evidence: 'LIVE',
     processStartedAt,

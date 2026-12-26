@@ -1,19 +1,22 @@
 import type { ResultRow, RunKind, RunOutput } from '../../shared/ipc';
 import type { Evidence } from '../../shared/types';
 import { InferenceBudgetError, type BudgetStatus, type InferenceBudget, type ToolVariantName } from '../net/inferenceBudget';
-import type { ModelProvider, ProviderError, StreamEvent } from '../providers/types';
-import { PLAN_USAGE_SCOPE } from '../providers/openai-chatgpt/config';
-import { ProviderHttpError } from '../providers/openai-chatgpt/client';
+import { ProviderHttpError } from '../core/errors';
+import type { CredentialSession, InferenceClient, ProviderError, StreamRequest } from '../providers/types';
 import { makeBarChartPngDataUrl } from './syntheticImage';
 import { runTrainingProgressToolLoop, ToolLoopStreamError } from './toolLoop';
 import type { ResultStore } from './results';
 
-type Streamer = ModelProvider & {
-  stream(req: Parameters<ModelProvider['stream']>[0], opts?: { toolVariant?: ToolVariantName }): AsyncIterable<StreamEvent>;
+/** 구독 모듈이 도구 스키마 변형을 자기 요청에 넣을 때 쓰는 선택 계약. 러너는 변형의 요청 형식을 모른다. */
+type ToolInference = InferenceClient & {
+  setToolVariant?(variant: ToolVariantName): void;
 };
 
 export interface RunnerDeps {
-  provider: Streamer;
+  /** 로그인·세션·사용량. 추론 호출과 분리한다. */
+  session: CredentialSession;
+  /** 모델 목록과 추론. 인증 방식을 모른다. */
+  inference: ToolInference;
   results: ResultStore;
   /** 공식 엔드포인트를 쓰는 앱 실행은 LIVE, 모의 서버를 쓰는 테스트는 MOCK */
   evidence: Extract<Evidence, 'LIVE' | 'MOCK'>;
@@ -110,7 +113,7 @@ export class LabRunner {
   }
 
   private async loadModels(): Promise<void> {
-    const models = await this.d.provider.listModels();
+    const models = await this.d.inference.listModels();
     this.listed = models.map((m) => m.slug);
     if (this.selected && !this.listed.includes(this.selected)) this.selected = null;
   }
@@ -145,11 +148,11 @@ export class LabRunner {
     if (isUsageLimit(f)) this.usageLock = f.code;
   }
 
-  private async consume(model: string, input: Parameters<ModelProvider['stream']>[0]['input']): Promise<Outcome> {
+  private async consume(model: string, input: StreamRequest['input']): Promise<Outcome> {
     this.assertNotUsageLocked();
     const out: Outcome = { text: '', deltas: 0, done: false };
     try {
-      for await (const ev of this.d.provider.stream({ model, input })) {
+      for await (const ev of this.d.inference.stream({ model, input })) {
         if (ev.type === 'delta') out.deltas += 1;
         else if (ev.type === 'completed') {
           out.done = true;
@@ -178,7 +181,7 @@ export class LabRunner {
   }
 
   async signIn(): Promise<ResultRow> {
-    const s = await this.d.provider.signIn();
+    const s = await this.d.session.signIn();
     const ok = s.connected && s.planUsageEnabled;
     return this.d.results.record(
       1,
@@ -189,8 +192,8 @@ export class LabRunner {
   }
 
   async signOut(): Promise<ResultRow> {
-    const r = await this.d.provider.signOut();
-    const session = await this.d.provider.getSession();
+    const r = await this.d.session.signOut();
+    const session = await this.d.session.getSession();
     const ok = r.localCleared && !session.connected;
     const status = ok && r.remoteRevocation === 'confirmed' ? 'PASS' : 'FAIL';
     return this.d.results.record(8, status, this.d.evidence, `로컬 삭제=${r.localCleared}, 원격 폐기=${r.remoteRevocation}`);
@@ -261,7 +264,7 @@ export class LabRunner {
       case 'tools_b':
         return this.runTools('additional_tools');
       case 'persistence': {
-        const s = await this.d.provider.getSession();
+        const s = await this.d.session.getSession();
         const prev = this.d.results.get(1);
         const earlier = prev?.at ? Date.parse(prev.at) < this.d.processStartedAt : false;
         if (!s.connected) {
@@ -275,8 +278,8 @@ export class LabRunner {
         return { summary: '세션 유지 확인', row };
       }
       case 'usage': {
-        const u = await this.d.provider.usageInfo();
-        const row = await this.d.results.record(9, 'NOT_TESTED', 'MANUAL', `${u.note} (${PLAN_USAGE_SCOPE} 플랜 사용량은 ${u.manageUrl ?? ''} 에서 수동 확인)`);
+        const u = await this.d.session.usageInfo();
+        const row = await this.d.results.record(9, 'NOT_TESTED', 'MANUAL', `${u.note}${u.manageUrl ? ` (${u.manageUrl})` : ''}`);
         return { summary: u.note, row };
       }
     }
@@ -295,16 +298,16 @@ export class LabRunner {
     }
     const model = await this.requireModel();
     this.assertNotUsageLocked();
+    this.d.inference.setToolVariant?.(variant);
 
     let status: 'PASS' | 'FAIL';
     let note: string;
     let summary: string;
     let failure: Failure | undefined;
     try {
-      const r = await runTrainingProgressToolLoop(this.d.provider, {
+      const r = await runTrainingProgressToolLoop(this.d.inference, {
         model,
         prompt: '직원 EMP-0001 의 SAFETY-101 과정 진도율을 도구로 조회해 알려주세요.',
-        toolVariant: variant,
       });
       status = r.toolCalls.length > 0 && /72/.test(r.finalText) ? 'PASS' : 'FAIL';
       note = `변형 ${label}: 도구 호출 ${r.toolCalls.length}회, 최종 응답에 72 포함=${/72/.test(r.finalText)}`;
