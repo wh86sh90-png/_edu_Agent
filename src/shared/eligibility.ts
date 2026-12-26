@@ -95,10 +95,10 @@ export const ELIGIBILITY_MATRIX: readonly EligibilityRow[] = [
     mode: 'agent-runtime',
     label: 'Google Gemini — 수정되지 않은 Antigravity 공식 Runtime (ACP / headless / subagent / MCP)',
     authTechnical: {
-      verdict: 'ALLOWED_BY_DOC',
+      verdict: 'CONDITIONAL',
       evidence: 'DOC',
       summary:
-        'Antigravity ToS 6항과 FAQ가 ACP 연동, headless(agy -p), 다른 harness의 도구/subagent 호출, MCP 등 확장 메커니즘 구성을 명시적으로 허용. 단 2026-10 포럼 운영 답변은 반대로 서술(충돌) → 서면 확인 권고.',
+        'Antigravity ToS 6항과 FAQ가 ACP 연동, headless(agy -p), 다른 harness의 도구/subagent 호출, MCP 등 확장 메커니즘 구성을 명시적으로 허용(조건: 수정되지 않은 공식 Runtime, 자격증명은 Runtime 만 사용, 원시 모델 프록시·토큰 추출·권한 공유 금지). 단 2026-10 포럼 운영 답변은 반대로 서술(충돌) → 서면 확인 권고.',
     },
     actualOperation: { verdict: 'NOT_TESTED', evidence: 'DOC', summary: '바이너리 설치·실행·로그인을 하지 않았다.' },
     institutionalDeployment: {
