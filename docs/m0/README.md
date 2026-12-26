@@ -22,3 +22,4 @@
 > **현재 상태(2026-12-26):** ChatGPT 구독(OAuth) 실계정 실측은 **보류**이며 게이트는 기본 비활성이다. PoC 는 공식 API Key 기반으로 별도 PR(PR #2 위에 스택)에서 진행한다. 구독 연동 코드·테스트·문서는 삭제하지 않고 `src/main/providers/openai-chatgpt/` 별도 모듈로 보존한다(분리 현황은 02 문서 12.7).
 
 판정 용어: ALLOWED_BY_DOC / CONDITIONAL / WRITTEN_CONFIRMATION_REQUIRED / BLOCKED / NOT_TESTED. PASS/FAIL 은 실측 또는 모의 시험 결과에만 쓰며 증거 등급(MOCK/LIVE)을 병기한다.
+| 15 | [M0 검증 결과](./15-M0-검증결과.md) | M0 종료 정리: 자동 검증, OpenAI API 실측(사용자 보고), 미실측 항목, Claude·Gemini 상태 | 종료 |
