@@ -1,0 +1,47 @@
+export interface AgentLimitsView {
+  maxModelCalls: number;
+  maxToolCalls: number;
+  taskTimeoutMs: number;
+  toolTimeoutMs: number;
+  maxConsecutiveFailures: number;
+}
+
+export interface AgentTaskView {
+  id: string;
+  request: string;
+  status: string;
+  note?: string;
+  verdict?: { ok: boolean; evidence: string };
+}
+
+export const AGENT_IPC = {
+  env: 'agent:env',
+  saveCredentials: 'agent:save-credentials',
+  startMock: 'agent:start-mock',
+  startLive: 'agent:start-live',
+  pause: 'agent:pause',
+  resume: 'agent:resume',
+  stop: 'agent:stop',
+  takeOver: 'agent:take-over',
+  release: 'agent:release',
+  decide: 'agent:decide',
+  status: 'agent:status',
+  setLimits: 'agent:set-limits',
+} as const;
+
+export interface AgentEnv {
+  lmsOrigin: string;
+  credentialsSaved: boolean;
+  limits: AgentLimitsView;
+  liveModelAllowed: false;
+  liveModelReason: string;
+  scenarios: Array<{ id: string; title: string }>;
+}
+
+export interface AgentStatusView {
+  task: AgentTaskView | null;
+  pendingApproval: { id: string; tool: string; subject: { target: string; action: string }; requestedAt: string } | null;
+  browser: string;
+  downloads: Array<{ fileName: string; bytes: number; isPdf: boolean }>;
+  events: Array<{ at: string; type: string; summary: string }>;
+}

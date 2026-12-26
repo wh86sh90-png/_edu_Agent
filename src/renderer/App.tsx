@@ -3,6 +3,7 @@ import type { LabEnv, ResultRow, RunKind } from '../shared/ipc';
 import { ELIGIBILITY_MATRIX } from '../shared/eligibility';
 import { LAB_ITEMS } from '../shared/items';
 import type { SessionSummary } from '../shared/types';
+import { AgentPanel } from './AgentPanel';
 import { ApiPanel } from './ApiPanel';
 
 const RUNS: Array<{ kind: RunKind; label: string; inference?: boolean }> = [
@@ -170,6 +171,7 @@ export function App(): JSX.Element {
           </tbody>
         </table>
       </section>
+      <AgentPanel />
     </main>
   );
 }

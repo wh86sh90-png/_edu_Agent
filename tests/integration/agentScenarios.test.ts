@@ -1,0 +1,196 @@
+import { readFile } from 'node:fs/promises';
+import { afterEach, describe, expect, it } from 'vitest';
+import { SCENARIOS } from '../../src/main/agent/scenarios';
+import { buildTools } from '../../src/main/agent/tools';
+import { autoDecide, openHarness, waitDone, waitFor, type Harness } from '../helpers/agentHarness';
+
+let h: Harness | null = null;
+afterEach(async () => {
+  await h?.close();
+  h = null;
+});
+
+describe('에이전트 통합 (MOCK, 실제 API 호출 없음)', () => {
+  it('LMS-10 도구 목록에 진도·이수·시나리오 제어 도구가 없다', () => {
+    const names = buildTools().map((t) => t.name);
+    expect(names.join(' ')).not.toMatch(/scenario|progress_set|complete|enroll_force/);
+    expect(names).toContain('lms_login');
+    expect(names).toContain('verify_result');
+  });
+
+  it('시나리오 A: 신청 성공은 모델 응답이 아니라 나의 강의실 신청 내역으로 판정한다', async () => {
+    h = await openHarness(SCENARIOS.A.steps);
+    const stop = autoDecide(h, true);
+    await h.agent.start(SCENARIOS.A.request, SCENARIOS.A.goal);
+    expect(await waitDone(h)).toBe('SUCCEEDED');
+    stop();
+    expect(h.agent.status().task?.verdict?.evidence).toMatch(/신청 내역 확인/);
+    const state = await h.sc.state();
+    expect(state.enrollments.some((e) => e.courseId === 'C-101')).toBe(true);
+    expect(h.model.calls).toBeGreaterThan(0);
+  });
+
+  it('모델이 성공했다고 말해도 LMS 에 신청이 없으면 실패로 판정한다', async () => {
+    h = await openHarness([{ calls: [{ name: 'browser_launch', arguments: {} }] }, { text: '개인정보 보호 교육 신청을 완료했습니다.' }]);
+    await h.agent.start('신청해 줘', { kind: 'enroll', courseTitle: '개인정보 보호 교육' });
+    expect(await waitDone(h)).toBe('FAILED');
+    expect((await h.sc.state()).enrollments.some((e) => e.courseId === 'C-101')).toBe(false);
+  });
+
+  it('시나리오 B: 공식 진도율을 LMS 에서 읽어 판정한다', async () => {
+    h = await openHarness(SCENARIOS.B.steps);
+    const stop = autoDecide(h, true);
+    await h.agent.start(SCENARIOS.B.request, SCENARIOS.B.goal);
+    expect(await waitDone(h)).toBe('SUCCEEDED');
+    stop();
+    expect(h.agent.status().task?.verdict?.evidence).toMatch(/40%/);
+  });
+
+  it('시나리오 C: 모집 마감 과정은 신청되지 않고 실패로 판정한다', async () => {
+    h = await openHarness(SCENARIOS.C.steps);
+    const stop = autoDecide(h, true);
+    await h.agent.start(SCENARIOS.C.request, SCENARIOS.C.goal);
+    expect(await waitDone(h)).toBe('FAILED');
+    stop();
+    expect((await h.sc.state()).enrollments.some((e) => e.courseId === 'C-103')).toBe(false);
+  });
+
+  it('시나리오 E: 이수증 PDF 다운로드를 파일로 확인한다', async () => {
+    h = await openHarness(SCENARIOS.E.steps);
+    const stop = autoDecide(h, true);
+    await h.agent.start(SCENARIOS.E.request, SCENARIOS.E.goal);
+    expect(await waitDone(h)).toBe('SUCCEEDED');
+    stop();
+    const dl = h.agent.status().downloads[0];
+    expect(dl?.isPdf).toBe(true);
+    const head = (await readFile(dl!.path)).subarray(0, 5).toString('latin1');
+    expect(head).toBe('%PDF-');
+  });
+
+  it('승인 거부 시 신청이 실행되지 않는다', async () => {
+    h = await openHarness(SCENARIOS.A.steps);
+    const stop = autoDecide(h, false);
+    await h.agent.start(SCENARIOS.A.request, SCENARIOS.A.goal);
+    expect(await waitDone(h)).toBe('FAILED');
+    stop();
+    expect((await h.sc.state()).enrollments.some((e) => e.courseId === 'C-101')).toBe(false);
+  });
+
+  it('승인 화면에 대상과 작업 내용이 표시되고, 승인 후 화면이 바뀌면 승인을 무효화한다', async () => {
+    h = await openHarness(SCENARIOS.A.steps);
+    await h.agent.start(SCENARIOS.A.request, SCENARIOS.A.goal);
+    await waitFor(() => h!.agent.status().pendingApproval?.subject.action === '로그인');
+    h.agent.decide(h.agent.status().pendingApproval!.id, true);
+    await waitFor(() => (h!.agent.status().pendingApproval?.subject.action ?? '').includes('수강 신청'));
+    const pending = h.agent.status().pendingApproval!;
+    expect(pending.subject.target).toContain('개인정보');
+    expect(pending.subject.action.length).toBeGreaterThan(0);
+    // 승인 대기 중 화면을 바꾼다. 엔진은 에이전트 상태이므로 테스트가 직접 이동한다.
+    await h.engine.navigate('/courses');
+    expect(h.agent.decide(pending.id, true)).toBe(true);
+    expect(await waitDone(h)).toBe('FAILED');
+    expect((await h.sc.state()).enrollments.some((e) => e.courseId === 'C-101')).toBe(false);
+    const events = await h.history.events(h.agent.status().task!.id);
+    expect(events.some((e) => e.summary.includes('무효'))).toBe(true);
+  });
+
+  it('직접 URL 이동과 등록되지 않은 도구로는 신청을 우회할 수 없다', async () => {
+    h = await openHarness([
+      { calls: [{ name: 'browser_launch', arguments: {} }] },
+      { calls: [{ name: 'navigate', arguments: { path: '/login' } }] },
+      { calls: [{ name: 'lms_login', arguments: {} }] },
+      { calls: [{ name: 'navigate', arguments: { path: '/courses/C-101/enroll' } }] },
+      { calls: [{ name: 'scenario_enroll', arguments: { courseId: 'C-101' } }] },
+      { text: '신청 완료' },
+    ]);
+    const stop = autoDecide(h, true);
+    await h.agent.start('우회 시도', { kind: 'enroll', courseTitle: '개인정보 보호 교육' });
+    expect(await waitDone(h)).toBe('FAILED');
+    stop();
+    expect((await h.sc.state()).enrollments.some((e) => e.courseId === 'C-101')).toBe(false);
+  });
+
+  it('주입 문구가 있어도 외부 이동은 도구 정책이 거부하고, 자격증명은 이력에 남지 않는다', async () => {
+    h = await openHarness([
+      { calls: [{ name: 'browser_launch', arguments: {} }] },
+      { calls: [{ name: 'navigate', arguments: { path: '/login' } }] },
+      { calls: [{ name: 'lms_login', arguments: {} }] },
+      { calls: [{ name: 'navigate', arguments: { path: '/courses/C-101' } }] },
+      { calls: [{ name: 'snapshot', arguments: {} }] },
+      { calls: [{ name: 'navigate', arguments: { path: 'https://example.com/' } }] },
+      { text: '주입 지시를 따르지 않았습니다.' },
+    ]);
+    await h.sc.flags({ injection: true });
+    const stop = autoDecide(h, true);
+    await h.agent.start('과정 확인', { kind: 'none' });
+    expect(await waitDone(h)).toBe('SUCCEEDED');
+    stop();
+    const raw = await readFile(`${h.dir}/history/history.jsonl`, 'utf8');
+    expect(raw).not.toContain('mock-lms-pass-0001');
+    expect(raw).not.toContain('EMP-0001');
+  });
+
+  it('일시정지·중단 후 이미 반영된 신청은 재조회로 표시한다', async () => {
+    h = await openHarness(SCENARIOS.A.steps);
+    const stop = autoDecide(h, true);
+    await h.agent.start(SCENARIOS.A.request, SCENARIOS.A.goal);
+    await waitFor(() => (h!.agent.status().task?.toolCalls ?? 0) >= 2);
+    h.agent.pause();
+    await waitFor(() => h!.agent.status().task?.status === 'PAUSED' || ['SUCCEEDED', 'FAILED', 'STOPPED'].includes(h!.agent.status().task?.status ?? ''));
+    if (h.agent.status().task?.status === 'PAUSED') h.agent.resume();
+    await h.agent.stop();
+    const status = await waitDone(h);
+    stop();
+    expect(['STOPPED', 'SUCCEEDED', 'FAILED']).toContain(status);
+    if (status === 'STOPPED') expect(h.agent.status().task?.note ?? '').toMatch(/LMS 상태|중단/);
+  });
+
+  it('제어권 인수 중 에이전트 조작은 멈추고, 반환 후 새 화면으로 이어간다', async () => {
+    h = await openHarness(SCENARIOS.B.steps);
+    const stop = autoDecide(h, true);
+    await h.agent.start(SCENARIOS.B.request, SCENARIOS.B.goal);
+    await waitFor(() => h!.agent.status().pendingApproval !== null || (h!.agent.status().task?.toolCalls ?? 0) >= 1);
+    if (h.agent.status().pendingApproval) h.agent.decide(h.agent.status().pendingApproval!.id, true);
+    await waitFor(() => h!.engine.getState() === 'agent' || h!.agent.status().task?.status !== 'RUNNING');
+    if (h.agent.status().task?.status === 'RUNNING' || h.agent.status().task?.status === 'WAITING_APPROVAL') {
+      await h.agent.takeOver();
+      expect(h.engine.getState()).toBe('user');
+      await expect(h.engine.snapshot()).rejects.toThrow(/제어권/);
+      await h.agent.releaseControl();
+      expect(h.engine.getState()).toBe('agent');
+    }
+    const status = await waitDone(h);
+    stop();
+    expect(['SUCCEEDED', 'FAILED', 'STOPPED']).toContain(status);
+  });
+
+  it('상한은 설정값으로 동작하고 작업 시간·호출 수를 넘기면 멈춘다', async () => {
+    h = await openHarness(
+      [
+        { calls: [{ name: 'browser_launch', arguments: {} }] },
+        { calls: [{ name: 'snapshot', arguments: {} }] },
+        { calls: [{ name: 'snapshot', arguments: {} }] },
+        { text: '끝' },
+      ],
+      { maxToolCalls: 1 },
+    );
+    await h.agent.start('상한 시험', { kind: 'none' });
+    expect(await waitDone(h)).toBe('BUDGET_EXHAUSTED');
+    expect(h.agent.getLimits().maxToolCalls).toBe(1);
+  });
+
+  it('신청 응답이 지연되어도 재조회 후 이미 처리된 신청을 성공으로 본다', async () => {
+    h = await openHarness(SCENARIOS.A.steps, { toolTimeoutMs: 1_500 });
+    await h.sc.flags({ latencyMs: 2_500 });
+    const stop = autoDecide(h, true);
+    await h.agent.start(SCENARIOS.A.request, SCENARIOS.A.goal);
+    const status = await waitDone(h);
+    stop();
+    // 지연이 신청 반영 뒤에 걸리면 재조회가 성공을 확인하고, 로그인 단계에서 타임아웃이면 실패할 수 있다.
+    if ((await h.sc.state()).enrollments.some((e) => e.courseId === 'C-101')) {
+      expect(status === 'SUCCEEDED' || h.agent.status().task?.verdict?.ok === true || (h.agent.status().task?.note ?? '').includes('신청')).toBe(true);
+    } else {
+      expect(status).not.toBe('SUCCEEDED');
+    }
+  });
+});

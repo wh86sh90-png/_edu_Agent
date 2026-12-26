@@ -14,6 +14,8 @@ import { ApiKeyStore } from './credentials/apiKeyStore';
 import { isApiVendorAllowed } from './live/apiGate';
 import { SafeLogger } from './security/logger';
 import { SecureStore } from './security/secureStore';
+import { registerAgentIpc } from './agent/agentIpc';
+import { AgentRuntime } from './agent/runtime';
 
 const processStartedAt = Date.now();
 const log = new SafeLogger('main');
@@ -84,7 +86,15 @@ async function main(): Promise<void> {
   const apiKeys = new ApiKeyStore(apiKeyStore);
   const apiConnections = createApiConnections({ userData, keys: apiKeys, isOpen: (v) => isApiVendorAllowed(v) });
 
+  const lmsStore = new SecureStore(join(userData, 'lms-credentials'), encryptor);
+  const agentRuntime = new AgentRuntime(userData, lmsStore);
+  await agentRuntime.start();
+  app.on('before-quit', () => {
+    void agentRuntime.stop();
+  });
+
   const win = await createWindow();
+  registerAgentIpc(agentRuntime, (e) => e.sender === win.webContents);
   registerApiIpc({
     connections: apiConnections,
     keys: apiKeys,
