@@ -3,7 +3,7 @@ export type Status = 'PASS' | 'FAIL' | 'BLOCKED' | 'NOT_TESTED';
 /** DOC: 공식 문서 확인, MOCK: 모의 서버/단위 테스트, LIVE: 실계정 실측, MANUAL: 사용자 수동 확인 */
 export type Evidence = 'DOC' | 'MOCK' | 'LIVE' | 'MANUAL';
 
-export type ProviderId = 'openai-chatgpt' | 'anthropic-claude' | 'google-gemini';
+export type ProviderId = 'openai-chatgpt' | 'anthropic-claude' | 'google-gemini' | 'openai-api' | 'anthropic-api' | 'gemini-api';
 
 /** 연동 방식: 모델을 직접 호출(Model Provider) vs 공급사의 공식 Agent Runtime 실행(Agent Runtime Provider) */
 export type IntegrationMode = 'direct-model' | 'agent-runtime';

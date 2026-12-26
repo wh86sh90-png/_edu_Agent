@@ -22,6 +22,11 @@ const SENSITIVE_KEYS = new Set(
     'accesstoken',
     'refreshtoken',
     'idtoken',
+    'x-api-key',
+    'x-goog-api-key',
+    'api_key',
+    'apikey',
+    'api-key',
   ].map((k) => k.toLowerCase()),
 );
 
@@ -31,10 +36,28 @@ const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 const QUERY_PARAM_RE =
   /([?&](?:access_token|refresh_token|id_token|id_token_hint|login_hint|code|code_verifier|code_challenge|state|nonce|client_secret|token)=)[^&#\s"']+/gi;
 const KV_RE =
-  /\b(access_token|refresh_token|id_token|id_token_hint|code_verifier|client_secret)(["']?\s*[:=]\s*["']?)[^"'\s,&}]+/gi;
+  /\b(access_token|refresh_token|id_token|id_token_hint|code_verifier|client_secret|api_key|x-api-key|x-goog-api-key)(["']?\s*[:=]\s*["']?)[^"'\s,&}]+/gi;
+const KEY_QUERY_RE = /([?&]key=)[^&#\s"']+/gi;
+/** 알려진 API Key 형태(접두사에 기대지 않도록 아래 등록 값 마스킹과 함께 쓴다) */
+const API_KEY_SHAPE_RE = /\b(?:sk-[A-Za-z0-9_-]{16,}|AIza[A-Za-z0-9_-]{20,}|AQ\.[A-Za-z0-9_-]{20,})/g;
+
+/** 메모리에 올린 실제 키 값. 형태와 무관하게 정확히 일치하는 부분을 지운다. */
+const registeredSecrets = new Set<string>();
+
+export function registerSecret(value: string): void {
+  if (value.length >= 8) registeredSecrets.add(value);
+}
+
+export function unregisterSecret(value: string): void {
+  registeredSecrets.delete(value);
+}
 
 export function redactString(input: string): string {
-  return input
+  let out = input;
+  for (const s of registeredSecrets) out = out.split(s).join(REDACTED);
+  return out
+    .replace(API_KEY_SHAPE_RE, REDACTED)
+    .replace(KEY_QUERY_RE, `$1${REDACTED}`)
     .replace(JWT_RE, REDACTED)
     .replace(BEARER_RE, (_m, scheme: string) => `${scheme} ${REDACTED}`)
     .replace(QUERY_PARAM_RE, `$1${REDACTED}`)

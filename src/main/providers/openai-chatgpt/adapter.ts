@@ -74,6 +74,8 @@ export class OpenAIChatGPTProvider implements ModelProvider {
   readonly tokens: TokenManager;
   private readonly endpoints: OpenAIEndpoints;
   private readonly hostIds: HostIdStore;
+  /** 도구 스키마 변형. 워크플로우는 이 값을 넘기지 않고, 구독 모듈이 요청에 넣는다. */
+  private toolVariant: StreamOptions['toolVariant'];
 
   constructor(private readonly d: OpenAIChatGPTDeps) {
     this.endpoints = d.endpoints ?? OFFICIAL_ENDPOINTS;
@@ -272,13 +274,19 @@ export class OpenAIChatGPTProvider implements ModelProvider {
     }
   }
 
+  /** 구독 전용 도구 스키마 변형. 공용 도구 루프는 이 메서드를 호출하지 않는다. */
+  setToolVariant(variant: StreamOptions['toolVariant']): void {
+    this.toolVariant = variant;
+  }
+
   async *stream(req: StreamRequest, opts: StreamOptions = {}): AsyncGenerator<StreamEvent> {
     await this.requireUsableSession();
     let token = await this.tokens.getValidAccessToken();
     let retried = false;
+    const streamOpts: StreamOptions = { ...opts, ...(opts.toolVariant ?? this.toolVariant ? { toolVariant: opts.toolVariant ?? this.toolVariant } : {}) };
     for (;;) {
       try {
-        yield* streamResponse(this.d.fetch, this.endpoints, token, req, opts);
+        yield* streamResponse(this.d.fetch, this.endpoints, token, req, streamOpts);
         return;
       } catch (e) {
         if (!retried && e instanceof ProviderHttpError && e.normalized.status === 401 && !e.normalized.code) {
@@ -295,7 +303,7 @@ export class OpenAIChatGPTProvider implements ModelProvider {
     return Promise.resolve({
       availability: 'UNAVAILABLE',
       manageUrl: OPENAI_USAGE_SETTINGS_URL,
-      note: '프로그램적 사용량 조회 수단이 공식 문서에서 확인되지 않았다. ChatGPT 설정 → Usage 에서 수동 확인한다(MANUAL).',
+      note: `프로그램적 사용량 조회 수단이 공식 문서에서 확인되지 않았다. ${PLAN_USAGE_SCOPE} 플랜 사용량은 ChatGPT 설정 → Usage 에서 수동 확인한다(MANUAL).`,
       evidence: 'DOC',
     });
   }

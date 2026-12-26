@@ -1,5 +1,4 @@
 import type { ModelProvider, ResponseInputItem } from '../providers/types';
-import type { ToolVariant } from '../providers/openai-chatgpt/responsesRequest';
 import { getTrainingProgress, TRAINING_PROGRESS_TOOL } from '../tools/trainingProgress';
 
 export interface ToolLoopResult {
@@ -7,10 +6,6 @@ export interface ToolLoopResult {
   toolCalls: Array<{ name: string; arguments: string }>;
   turns: number;
 }
-
-type StreamingProvider = Pick<ModelProvider, 'stream'> & {
-  stream(req: Parameters<ModelProvider['stream']>[0], opts?: { toolVariant?: ToolVariant }): ReturnType<ModelProvider['stream']>;
-};
 
 export class ToolLoopStreamError extends Error {
   constructor(
@@ -24,10 +19,10 @@ export class ToolLoopStreamError extends Error {
   }
 }
 
-/** 가상 진도율 도구를 사용하는 2턴 이내 도구 호출 루프. 최대 반복 횟수를 제한한다. */
+/** 가상 진도율 도구를 사용하는 2턴 이내 도구 호출 루프. 최대 반복 횟수를 제한한다. 공급사 요청 형식은 모른다. */
 export async function runTrainingProgressToolLoop(
-  provider: StreamingProvider,
-  p: { model: string; prompt: string; toolVariant?: ToolVariant; maxTurns?: number },
+  provider: Pick<ModelProvider, 'stream'>,
+  p: { model: string; prompt: string; maxTurns?: number },
 ): Promise<ToolLoopResult> {
   const maxTurns = p.maxTurns ?? 2;
   const input: ResponseInputItem[] = [{ role: 'user', content: p.prompt }];
@@ -36,10 +31,7 @@ export async function runTrainingProgressToolLoop(
     let pending: Array<{ callId: string; name: string; arguments: string }> = [];
     let text = '';
     let completed = false;
-    for await (const ev of provider.stream(
-      { model: p.model, input, tools: [TRAINING_PROGRESS_TOOL] },
-      p.toolVariant ? { toolVariant: p.toolVariant } : {},
-    )) {
+    for await (const ev of provider.stream({ model: p.model, input, tools: [TRAINING_PROGRESS_TOOL] })) {
       if (ev.type === 'tool_call') pending.push({ callId: ev.callId, name: ev.name, arguments: ev.arguments });
       else if (ev.type === 'completed') {
         text = ev.text;
