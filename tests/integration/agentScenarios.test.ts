@@ -36,6 +36,8 @@ describe('에이전트 통합 (MOCK, 실제 API 호출 없음)', () => {
     await h.agent.start('신청해 줘', { kind: 'enroll', courseId: 'C-101', courseTitle: '개인정보 보호 교육' });
     expect(await waitDone(h)).toBe('FAILED');
     expect((await h.sc.state()).enrollments.some((e) => e.courseId === 'C-101')).toBe(false);
+    expect(h.agent.status().task?.verdict?.evidence).toMatch(/로그인 성공/);
+    expect(h.agent.status().task?.verdict?.evidence).toMatch(/신청 내역 없음/);
   });
 
   it('시나리오 B: 공식 진도율을 LMS 에서 읽어 판정한다', async () => {
@@ -186,6 +188,42 @@ describe('에이전트 통합 (MOCK, 실제 API 호출 없음)', () => {
     const events = await h.history.events(h.agent.status().task!.id);
     expect(events.some((e) => e.summary.includes('무효'))).toBe(false);
     expect(events.some((e) => e.summary === '로그인 성공')).toBe(true);
+  });
+
+  it('잘못된 자격증명은 자격증명 오류로 기록하고 시간 초과와 구분한다', async () => {
+    h = await openHarness([
+      { calls: [{ name: 'browser_launch', arguments: {} }] },
+      { calls: [{ name: 'navigate', arguments: { path: '/login' } }] },
+      { calls: [{ name: 'lms_login', arguments: {} }] },
+      { text: '로그인하지 못함' },
+    ]);
+    await h.creds.save({ userId: 'EMP-0001', password: 'wrong-password' });
+    const stop = autoDecide(h, true);
+    await h.agent.start('로그인', { kind: 'none' });
+    expect(await waitDone(h)).toBe('SUCCEEDED');
+    stop();
+    const events = await h.history.events(h.agent.status().task!.id);
+    expect(events.some((e) => e.summary === '로그인 실패: 자격증명 오류')).toBe(true);
+    expect(events.some((e) => /시간 초과/.test(e.summary))).toBe(false);
+  });
+
+  it('정상 로그인 도구는 10초 제한 안에 끝난다', async () => {
+    h = await openHarness(
+      [
+        { calls: [{ name: 'browser_launch', arguments: {} }] },
+        { calls: [{ name: 'navigate', arguments: { path: '/login' } }] },
+        { calls: [{ name: 'lms_login', arguments: {} }] },
+        { text: '로그인 확인' },
+      ],
+      { toolTimeoutMs: 10_000 },
+    );
+    const stop = autoDecide(h, true);
+    await h.agent.start('로그인', { kind: 'none' });
+    expect(await waitDone(h)).toBe('SUCCEEDED');
+    stop();
+    const events = await h.history.events(h.agent.status().task!.id);
+    expect(events.some((e) => e.summary === '로그인 성공')).toBe(true);
+    expect(events.some((e) => /시간 초과/.test(e.summary))).toBe(false);
   });
 
   it('로그인 승인 뒤 로그인 화면을 벗어나면 승인을 무효화하고 로그인하지 않는다', async () => {
