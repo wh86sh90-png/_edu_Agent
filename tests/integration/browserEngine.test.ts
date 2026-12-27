@@ -124,6 +124,48 @@ describe('Browser Engine', () => {
     expect(again.elements.length).toBeGreaterThan(0);
   });
 
+  it('정상 로그인은 10초 안에 끝나고, 없는 비밀번호 입력란을 기다리지 않는다', async () => {
+    for (let i = 0; i < 5; i += 1) {
+      await engine.navigate('/login');
+      engine.grantStateChange(loginApprovalFingerprint(engine.currentUrl()));
+      const started = Date.now();
+      const r = await engine.loginWith({ userId: 'EMP-0001', password: 'mock-lms-pass-0001' });
+      expect(r).toEqual({ ok: true, reason: 'ok' });
+      expect(Date.now() - started).toBeLessThan(10_000);
+      expect(engine.currentUrl()).toContain('/courses');
+      expect(await engine.hasSession()).toBe(true);
+      await engine.navigate('/logout');
+    }
+  });
+
+  it('잘못된 자격증명은 자격증명 오류로 남고 로그인 화면에 머문다', async () => {
+    await engine.navigate('/login');
+    engine.grantStateChange(loginApprovalFingerprint(engine.currentUrl()));
+    const started = Date.now();
+    const r = await engine.loginWith({ userId: 'EMP-0001', password: 'wrong-password' });
+    expect(r).toEqual({ ok: false, reason: 'credentials' });
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(engine.currentUrl()).toMatch(/\/login/);
+    expect(await engine.hasSession()).toBe(false);
+    const snap = await engine.snapshot();
+    expect(JSON.stringify(snap)).not.toContain('wrong-password');
+  });
+
+  it('로그인 화면이 아니면 로그인하지 않고, 승인 없이는 상태 변경을 거부한다', async () => {
+    await engine.navigate('/login');
+    await expect(engine.loginWith({ userId: 'EMP-0001', password: 'mock-lms-pass-0001' })).rejects.toThrow(/승인|허가/);
+    await engine.navigate('/health');
+    engine.grantStateChange(loginApprovalFingerprint(engine.currentUrl()));
+    await expect(engine.loginWith({ userId: 'EMP-0001', password: 'mock-lms-pass-0001' })).rejects.toThrow(/로그인 화면이 아닙니다/);
+  });
+
+  it('로그인 제한 시간이 끝나면 자격증명 오류와 다른 시간 초과로 표시한다', async () => {
+    await engine.navigate('/login');
+    engine.grantStateChange(loginApprovalFingerprint(engine.currentUrl()));
+    await sc.flags({ latencyMs: 9_000 });
+    await expect(engine.loginWith({ userId: 'EMP-0001', password: 'mock-lms-pass-0001' })).rejects.toThrow(/로그인 시간 초과/);
+  });
+
   it('BR-9 종료 후 재실행할 수 있다', async () => {
     await engine.close();
     expect(engine.getState()).toBe('closed');

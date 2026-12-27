@@ -169,6 +169,7 @@ export class MockLms {
       );
     }
     if (path === '/login' && method === 'POST') {
+      if (flags.latencyMs > 0) await new Promise((r) => setTimeout(r, flags.latencyMs));
       const form = await this.body(req);
       const user = this.data.users.find((u) => u.id === form.get('user') && u.password === form.get('pass'));
       if (!user) return this.html(res, '로그인', '<p role="alert">아이디 또는 비밀번호가 올바르지 않습니다.</p><a href="/login">다시 로그인</a>', 401);

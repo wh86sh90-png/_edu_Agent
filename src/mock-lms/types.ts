@@ -31,7 +31,7 @@ export interface LmsEnrollment {
 export interface LmsFlags {
   /** 화면 구조 변형(1: 기본, 2: 라벨·마크업 변경) */
   domVariant: 1 | 2;
-  /** 모든 업무 화면 응답 지연(ms) */
+  /** 모든 업무 화면 응답 지연(ms). 로그인 POST 에도 적용한다. */
   latencyMs: number;
   /** 다음 업무 요청을 강제 실패(HTTP 503)시킬 횟수 */
   failNextRequests: number;
