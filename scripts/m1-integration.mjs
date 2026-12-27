@@ -3,7 +3,7 @@
 // 브라우저는 모델/스크립트 모델이 조작하고, 이 스크립트는 Test Lab 화면만 누른다.
 // 사용: npm run build && node scripts/m1-integration.mjs
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync, readlinkSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
@@ -18,9 +18,13 @@ import {
   assertBudgetWithinCap,
   assertInitialState,
   assertLiveAllowed,
+  assertLiveBudgetPresent,
+  assertLiveScenario,
   assertScenarioResult,
   assertUsageDelta,
+  lockPidFromTarget,
   parseArgs,
+  parseBudgetFile,
   readBudgetSnapshot,
   scenarioIds,
   seedLmsData,
@@ -31,15 +35,16 @@ const electronPath = require('electron');
 const args = parseArgs(process.argv.slice(2));
 const mode = args.live ? 'live' : 'mock';
 
+let earlyError = '';
 try {
   assertLiveAllowed({ live: args.live, platform: process.platform, env: process.env });
+  assertLiveScenario(args.live, args.scenario);
 } catch (e) {
-  console.log(`M1 통합 시험 FAIL: ${e instanceof Error ? e.message : String(e)}`);
-  process.exit(1);
+  earlyError = e instanceof Error ? e.message : String(e);
 }
 
 /** Linux CI/클라우드는 safeStorage 가 basic_text 이면 저장을 거부한다. 시험용 Secret Service 세션에서만 모의 계정을 저장한다. */
-if (process.platform === 'linux' && !process.env.M1_INTEGRATION_SESSION) {
+if (!earlyError && process.platform === 'linux' && !process.env.M1_INTEGRATION_SESSION) {
   const inner = [
     'echo "" | gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1 || true',
     'eval "$(gnome-keyring-daemon --start --components=secrets)"',
@@ -52,10 +57,45 @@ if (process.platform === 'linux' && !process.env.M1_INTEGRATION_SESSION) {
 const ROOT = join(dirname(new URL(import.meta.url).pathname), '..');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+function realUserDataDir() {
+  if (process.platform === 'darwin') return join(homedir(), 'Library', 'Application Support', 'ai-provider-test-lab');
+  return join(homedir(), '.config', 'ai-provider-test-lab');
+}
+
 function userDataDir() {
   if (args.userData) return args.userData;
-  if (process.platform === 'darwin') return join(homedir(), 'Library', 'Application Support', 'ai-provider-test-lab');
+  // MOCK 은 MacBook 에서도 임시 데이터를 쓴다. LIVE 만 기존 앱 데이터와 보안 저장소를 쓴다.
+  if (mode === 'live') return realUserDataDir();
   return mkdtempSync(join(tmpdir(), 'lab-m1-integration-'));
+}
+
+function processAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function assertAppDataFree(dir) {
+  const lock = join(dir, 'SingletonLock');
+  if (existsSync(lock)) {
+    let pid = null;
+    try {
+      pid = lockPidFromTarget(readlinkSync(lock));
+    } catch {
+      pid = null;
+    }
+    if (!pid || processAlive(pid)) {
+      throw new Error('같은 앱 데이터 경로로 Test Lab 이 이미 실행 중입니다. 종료한 뒤 다시 시작하세요.');
+    }
+  }
+  const listed = spawnSync('ps', ['-ax', '-o', 'pid=,command='], { encoding: 'utf8' });
+  const needle = `--user-data-dir=${dir}`;
+  if ((listed.stdout ?? '').split('\n').some((line) => line.includes(needle) && !line.includes('m1-integration.mjs'))) {
+    throw new Error('같은 앱 데이터 경로로 Test Lab 이 이미 실행 중입니다. 종료한 뒤 다시 시작하세요.');
+  }
 }
 
 function budgetPath(dir) {
@@ -74,7 +114,13 @@ function readJson(path) {
 function readBudget(dir) {
   const path = budgetPath(dir);
   if (!existsSync(path)) return readBudgetSnapshot(null);
-  return readBudgetSnapshot(readFileSync(path, 'utf8'));
+  return parseBudgetFile(readFileSync(path, 'utf8'));
+}
+
+function readBudgetRaw(dir) {
+  const path = budgetPath(dir);
+  if (!existsSync(path)) return null;
+  return readFileSync(path, 'utf8');
 }
 
 function resetLmsOnly(dir) {
@@ -107,6 +153,7 @@ async function waitForPage(port) {
 }
 
 async function launchApp(dir, forceClosed = false) {
+  assertAppDataFree(dir);
   const port = 9500 + Math.floor(Math.random() * 200);
   const launchArgs = ['.', `--user-data-dir=${dir}`, `--remote-debugging-port=${port}`];
   if (process.platform !== 'darwin') launchArgs.splice(1, 0, '--no-sandbox', '--password-store=gnome-libsecret');
@@ -320,8 +367,8 @@ function writeReport(report) {
     `- 종료: ${report.finishedAt}`,
     `- 결과: ${report.ok ? 'PASS' : 'FAIL'}`,
     `- API 게이트: ${report.gatesClosed ? '종료 후 닫힘 확인' : '닫힘 확인 실패'}`,
-    `- M1 사용량 전: ${report.budgetBefore.requests}회 / $${report.budgetBefore.costUsd.toFixed(4)}`,
-    `- M1 사용량 후: ${report.budgetAfter.requests}회 / $${report.budgetAfter.costUsd.toFixed(4)} (상한 ${M1_MAX_REQUESTS}회 / $${M1_MAX_COST_USD.toFixed(2)})`,
+    `- M1 사용량 전: ${report.budgetBefore.requests}회 / 입력 ${report.budgetBefore.inputTokens} / 출력 ${report.budgetBefore.outputTokens} / $${report.budgetBefore.costUsd.toFixed(4)}`,
+    `- M1 사용량 후: ${report.budgetAfter.requests}회 / 입력 ${report.budgetAfter.inputTokens} / 출력 ${report.budgetAfter.outputTokens} / $${report.budgetAfter.costUsd.toFixed(4)} (상한 ${M1_MAX_REQUESTS}회 / $${M1_MAX_COST_USD.toFixed(2)})`,
     ``,
     `## 시나리오`,
     ``,
@@ -361,8 +408,11 @@ async function main() {
     if (mode === 'live' && (process.env.AI_LAB_ALLOW_API !== LIVE_API_GATE || process.env.AI_LAB_ALLOW_M1_LIVE !== LIVE_M1_GATE)) {
       throw new Error('LIVE 게이트가 없습니다');
     }
+    if (earlyError) throw new Error(earlyError);
     mkdirSync(dir, { recursive: true });
-    report.budgetBefore = readBudget(dir);
+    assertAppDataFree(dir);
+    if (mode === 'live') report.budgetBefore = assertLiveBudgetPresent(readBudgetRaw(dir));
+    else report.budgetBefore = readBudget(dir);
     assertBudgetWithinCap(report.budgetBefore);
     if (mode === 'live' && (report.budgetBefore.requests >= M1_MAX_REQUESTS || report.budgetBefore.costUsd >= M1_MAX_COST_USD)) {
       throw new Error('누적 예산이 상한에 도달해 LIVE 를 시작하지 않습니다');
@@ -385,13 +435,20 @@ async function main() {
     report.ok = report.scenarios.every((s) => s.ok) && report.gatesClosed;
   } catch (e) {
     report.error = e instanceof Error ? e.message : String(e);
-    report.budgetAfter = existsSync(dir) ? readBudget(dir) : report.budgetBefore;
-    if (report.scenarios.length > 0) {
+    try {
+      report.budgetAfter = existsSync(dir) ? readBudget(dir) : report.budgetBefore;
+    } catch {
+      report.budgetAfter = report.budgetBefore;
+    }
+    if (earlyError) {
+      report.gatesClosed = true;
+    } else {
       try {
-        report.gatesClosed = await assertGatesClosed(dir);
+        if (existsSync(dir)) report.gatesClosed = await assertGatesClosed(dir);
       } catch (closeErr) {
         report.gatesClosed = false;
-        if (!report.error) report.error = closeErr instanceof Error ? closeErr.message : String(closeErr);
+        const closeMsg = closeErr instanceof Error ? closeErr.message : String(closeErr);
+        report.error = report.error ? `${report.error} / ${closeMsg}` : closeMsg;
       }
     }
     report.ok = false;

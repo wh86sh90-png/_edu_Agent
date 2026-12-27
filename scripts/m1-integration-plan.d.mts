@@ -39,8 +39,12 @@ export interface LmsSeed {
 
 export function parseArgs(argv: string[]): { live: boolean; scenario: string; userData: string };
 export function scenarioIds(scenario: string): string[];
+export function assertLiveScenario(live: boolean, scenario: string): void;
 export function assertLiveAllowed(input: { live: boolean; platform: string; env: NodeJS.ProcessEnv }): void;
 export function readBudgetSnapshot(raw: string | null): BudgetSnapshot;
+export function parseBudgetFile(raw: string): BudgetSnapshot;
+export function assertLiveBudgetPresent(raw: string | null): BudgetSnapshot;
+export function lockPidFromTarget(target: string): number | null;
 export function assertBudgetWithinCap(budget: { requests: number; costUsd: number }): void;
 export function seedLmsData(): LmsSeed;
 export function enrollment(data: { enrollments?: LmsEnrollment[] }, courseId: string): LmsEnrollment | null;
@@ -58,4 +62,8 @@ export function assertScenarioResult(
     enrollApproved?: boolean;
   },
 ): void;
-export function assertUsageDelta(mode: string, before: { requests: number }, after: { requests: number; costUsd: number }): void;
+export function assertUsageDelta(
+  mode: string,
+  before: { requests: number; inputTokens?: number; outputTokens?: number },
+  after: { requests: number; costUsd: number; inputTokens?: number; outputTokens?: number },
+): void;

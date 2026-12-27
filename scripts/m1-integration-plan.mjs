@@ -55,8 +55,15 @@ export const SCENARIO_PLAN = {
 
 export function parseArgs(argv) {
   const live = argv.includes('--live');
-  const scenarioFlag = argv.find((a) => a.startsWith('--scenario='));
-  const scenario = scenarioFlag ? scenarioFlag.slice('--scenario='.length) : live ? 'A' : 'all';
+  const scenarioEq = argv.find((a) => a.startsWith('--scenario='));
+  const scenarioIdx = argv.indexOf('--scenario');
+  const scenario = scenarioEq
+    ? scenarioEq.slice('--scenario='.length)
+    : scenarioIdx >= 0 && argv[scenarioIdx + 1] && !argv[scenarioIdx + 1].startsWith('--')
+      ? argv[scenarioIdx + 1]
+      : live
+        ? 'A'
+        : 'all';
   const userDataFlag = argv.find((a) => a.startsWith('--user-data='));
   return { live, scenario, userData: userDataFlag ? userDataFlag.slice('--user-data='.length) : '' };
 }
@@ -65,6 +72,11 @@ export function scenarioIds(scenario) {
   if (scenario === 'all') return ['A', 'B', 'C', 'D', 'E'];
   if (scenario in SCENARIO_PLAN) return [scenario];
   throw new Error('시나리오는 A, B, C, D, E, all 중 하나여야 합니다');
+}
+
+/** 이번 LIVE 자동 실측은 시나리오 A 만 허용한다. */
+export function assertLiveScenario(live, scenario) {
+  if (live && scenario !== 'A') throw new Error('LIVE 자동 실측은 시나리오 A 만 실행합니다');
 }
 
 /** LIVE 는 --live 와 두 게이트가 모두 있을 때만 허용한다. 클라우드(비 darwin)에서는 거부한다. */
@@ -76,16 +88,48 @@ export function assertLiveAllowed({ live, platform, env }) {
   }
 }
 
+const isCount = (v) => typeof v === 'number' && Number.isInteger(v) && v >= 0;
+
 export function readBudgetSnapshot(raw) {
   if (!raw) return { requests: 0, inputTokens: 0, outputTokens: 0, costUsd: 0, missing: true };
+  return parseBudgetFile(raw);
+}
+
+/** LIVE 전에 기존 누적 예산 파일이 있고 형식이 유효한지 확인한다. 값을 고치거나 초기화하지 않는다. */
+export function parseBudgetFile(raw) {
   const p = JSON.parse(raw);
+  if (
+    p.version !== 1 ||
+    !isCount(p.requests) ||
+    !isCount(p.catalogRequests) ||
+    !isCount(p.costMicroUsd) ||
+    !isCount(p.inputTokens) ||
+    !isCount(p.outputTokens) ||
+    !isCount(p.unsettled) ||
+    typeof p.reservations !== 'object' ||
+    p.reservations === null
+  ) {
+    throw new Error('M1 누적 예산 기록 형식이 올바르지 않습니다');
+  }
   return {
-    requests: Number(p.requests) || 0,
-    inputTokens: Number(p.inputTokens) || 0,
-    outputTokens: Number(p.outputTokens) || 0,
-    costUsd: (Number(p.costMicroUsd) || 0) / 1_000_000,
+    requests: p.requests,
+    inputTokens: p.inputTokens,
+    outputTokens: p.outputTokens,
+    costUsd: p.costMicroUsd / 1_000_000,
     missing: false,
   };
+}
+
+export function assertLiveBudgetPresent(raw) {
+  if (raw == null || raw === '') throw new Error('LIVE 실행 전 기존 M1 누적 예산 기록이 없습니다');
+  return parseBudgetFile(raw);
+}
+
+/** Electron SingletonLock 대상 문자열에서 PID 를 읽는다. */
+export function lockPidFromTarget(target) {
+  const text = String(target ?? '');
+  const m = /-(\d+)$/.exec(text) || /^(\d+)$/.exec(text);
+  return m ? Number(m[1]) : null;
 }
 
 export function assertBudgetWithinCap(budget) {
@@ -141,12 +185,16 @@ export function assertInitialState(scenarioId, data) {
  */
 export function approvalAction(scenarioId, banner, mode) {
   const text = String(banner ?? '');
-  if (!text.includes('승인 요청')) return 'none';
-  if (text.includes('로그인')) return 'approve';
-  if (text.includes('수강 신청')) {
+  const parsed = /^승인 요청:\s*(.*?)\s*\/\s*대상\s*(.*)$/.exec(text);
+  if (!parsed) return text.includes('승인 요청') ? 'reject' : 'none';
+  const action = parsed[1] ?? '';
+  const target = parsed[2] ?? '';
+  if (action === '로그인' && target === '모의 LMS 가상 계정') return 'approve';
+  if (action.includes('수강 신청')) {
     const plan = SCENARIO_PLAN[scenarioId];
-    if (mode === 'mock' && (scenarioId === 'A' || scenarioId === 'D')) return 'approve';
-    if (mode === 'live' && plan?.approveEnroll && (text.includes('C-101') || text.includes('개인정보'))) return 'approve';
+    const allowedCourse = target === '개인정보 보호 교육' || target === 'C-101';
+    if (allowedCourse && mode === 'mock' && (scenarioId === 'A' || scenarioId === 'D')) return 'approve';
+    if (allowedCourse && mode === 'live' && plan?.approveEnroll) return 'approve';
     return 'reject';
   }
   return 'reject';
@@ -175,4 +223,7 @@ export function assertUsageDelta(mode, before, after) {
   assertBudgetWithinCap(after);
   if (mode === 'mock' && after.requests !== before.requests) throw new Error('MOCK 실행은 M1 API 호출 수를 늘리면 안 됩니다');
   if (mode === 'live' && after.requests < before.requests) throw new Error('누적 호출 수가 줄어들면 안 됩니다');
+  if (mode === 'live' && (after.inputTokens < before.inputTokens || after.outputTokens < before.outputTokens)) {
+    throw new Error('누적 토큰 수가 줄어들면 안 됩니다');
+  }
 }

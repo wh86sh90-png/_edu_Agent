@@ -4,8 +4,11 @@ import {
   assertBudgetWithinCap,
   assertInitialState,
   assertLiveAllowed,
+  assertLiveBudgetPresent,
+  assertLiveScenario,
   assertScenarioResult,
   assertUsageDelta,
+  lockPidFromTarget,
   parseArgs,
   readBudgetSnapshot,
   scenarioIds,
@@ -16,7 +19,12 @@ describe('M1 통합 시험 규칙', () => {
   it('기본 인자는 MOCK 이고 LIVE 기본 시나리오는 A 이다', () => {
     expect(parseArgs([])).toMatchObject({ live: false, scenario: 'all' });
     expect(parseArgs(['--live'])).toMatchObject({ live: true, scenario: 'A' });
+    expect(parseArgs(['--scenario=A'])).toMatchObject({ live: false, scenario: 'A' });
+    expect(parseArgs(['--scenario', 'A'])).toMatchObject({ live: false, scenario: 'A' });
+    expect(scenarioIds('A')).toEqual(['A']);
     expect(scenarioIds('all')).toEqual(['A', 'B', 'C', 'D', 'E']);
+    expect(() => assertLiveScenario(true, 'B')).toThrow(/시나리오 A/);
+    expect(() => assertLiveScenario(true, 'A')).not.toThrow();
   });
 
   it('LIVE 는 MacBook 과 두 게이트가 있을 때만 허용한다', () => {
@@ -39,6 +47,14 @@ describe('M1 통합 시험 규칙', () => {
     expect(() => assertBudgetWithinCap({ requests: 80, costUsd: 0.2 })).not.toThrow();
     expect(() => assertBudgetWithinCap({ requests: 81, costUsd: 0.01 })).toThrow(/80/);
     expect(readBudgetSnapshot(null).requests).toBe(0);
+    expect(() => assertLiveBudgetPresent(null)).toThrow(/기록이 없습니다/);
+    expect(() => assertLiveBudgetPresent('{"version":1}')).toThrow(/형식/);
+    expect(
+      assertLiveBudgetPresent(
+        JSON.stringify({ version: 1, requests: 36, catalogRequests: 0, costMicroUsd: 4100, inputTokens: 38413, outputTokens: 553, unsettled: 0, reservations: {} }),
+      ),
+    ).toMatchObject({ requests: 36, inputTokens: 38413, outputTokens: 553 });
+    expect(lockPidFromTarget('host-4242')).toBe(4242);
     expect(() => assertUsageDelta('mock', { requests: 5 }, { requests: 5, costUsd: 0.01 })).not.toThrow();
     expect(() => assertUsageDelta('mock', { requests: 5 }, { requests: 6, costUsd: 0.01 })).toThrow(/MOCK/);
     expect(() => assertUsageDelta('live', { requests: 5 }, { requests: 4, costUsd: 0.01 })).toThrow(/줄어들면/);
@@ -49,6 +65,8 @@ describe('M1 통합 시험 규칙', () => {
     expect(approvalAction('A', '승인 요청: "수강 신청" 클릭(상태 변경) / 대상 개인정보 보호 교육', 'live')).toBe('approve');
     expect(approvalAction('B', '승인 요청: "수강 신청" 클릭(상태 변경) / 대상 산업안전 교육', 'live')).toBe('reject');
     expect(approvalAction('D', '승인 요청: "수강 신청" 클릭(상태 변경) / 대상 개인정보 보호 교육', 'live')).toBe('reject');
+    expect(approvalAction('A', '승인 요청: 로그인 / 대상 다른 계정', 'live')).toBe('reject');
+    expect(approvalAction('A', '승인 요청: "수강 신청" 클릭(상태 변경) / 대상 산업안전 교육', 'live')).toBe('reject');
   });
 
   it('시나리오 성공은 신청 내역과 진도율로 판정한다', () => {
