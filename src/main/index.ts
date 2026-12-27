@@ -27,7 +27,7 @@ const log = new SafeLogger('main');
 
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'";
 
-async function createWindow(): Promise<BrowserWindow> {
+function createWindow(): BrowserWindow {
   const win = new BrowserWindow({
     width: 1100,
     height: 820,
@@ -42,10 +42,13 @@ async function createWindow(): Promise<BrowserWindow> {
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e) => e.preventDefault());
+  return win;
+}
+
+async function loadWindow(win: BrowserWindow): Promise<void> {
   const devUrl = process.env.ELECTRON_RENDERER_URL;
   if (devUrl) await win.loadURL(devUrl);
   else await win.loadFile(join(__dirname, '../renderer/index.html'));
-  return win;
 }
 
 async function main(): Promise<void> {
@@ -118,7 +121,8 @@ async function main(): Promise<void> {
     void agentRuntime.stop();
   });
 
-  const win = await createWindow();
+  // 화면이 로드되기 전에 IPC 를 등록한다. 로드 후에 등록하면 첫 env 조회가 실패할 수 있다.
+  const win = createWindow();
   registerAgentIpc(agentRuntime, (e) => e.sender === win.webContents);
   registerApiIpc({
     connections: apiConnections,
@@ -140,6 +144,7 @@ async function main(): Promise<void> {
     secureBackend: () => encryptor.backend(),
     isAllowedSender: (e) => e.sender === win.webContents,
   });
+  await loadWindow(win);
 }
 
 main().catch((e: unknown) => {

@@ -219,6 +219,19 @@ export function assertScenarioResult(scenarioId, result) {
   }
 }
 
+/** apiLab.env() 는 { ok, value } 가 아니라 { gateEnv, connections } 를 그대로 돌려준다. */
+export function openaiConnection(apiEnv) {
+  if (!apiEnv || !Array.isArray(apiEnv.connections)) return null;
+  return apiEnv.connections.find((c) => c && c.id === 'openai') ?? null;
+}
+
+export function assertOpenAiKeySaved(apiEnv) {
+  const openai = openaiConnection(apiEnv);
+  if (!openai) throw new Error('OpenAI 연결 상태를 읽지 못했습니다. 앱 초기화가 끝난 뒤 다시 확인하세요.');
+  if (!openai.key?.saved) throw new Error('저장된 OpenAI API Key 가 없습니다. 키를 새로 입력하거나 삭제하지 말고 기존 저장을 확인하세요.');
+  return { saved: true, savedAt: openai.key.savedAt ?? '' };
+}
+
 export function assertUsageDelta(mode, before, after) {
   assertBudgetWithinCap(after);
   if (mode === 'mock' && after.requests !== before.requests) throw new Error('MOCK 실행은 M1 API 호출 수를 늘리면 안 됩니다');

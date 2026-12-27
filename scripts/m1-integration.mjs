@@ -20,6 +20,7 @@ import {
   assertLiveAllowed,
   assertLiveBudgetPresent,
   assertLiveScenario,
+  assertOpenAiKeySaved,
   assertScenarioResult,
   assertUsageDelta,
   lockPidFromTarget,
@@ -177,7 +178,23 @@ async function launchApp(dir, forceClosed = false) {
     throw new Error('Playwright 가 Electron 화면을 열지 못했습니다');
   }
   await page.getByRole('heading', { name: /M1 브라우저 에이전트/ }).waitFor({ timeout: 20_000 });
+  await waitForApiEnv(page);
   return { child, browser, page };
+}
+
+async function waitForApiEnv(page) {
+  const deadline = Date.now() + 20_000;
+  let lastError = '';
+  while (Date.now() < deadline) {
+    try {
+      const apiEnv = await page.evaluate(async () => window.apiLab.env());
+      if (apiEnv && Array.isArray(apiEnv.connections) && apiEnv.connections.some((c) => c.id === 'openai')) return apiEnv;
+    } catch (e) {
+      lastError = e instanceof Error ? e.message : String(e);
+    }
+    await sleep(200);
+  }
+  throw new Error(`앱 초기화가 끝나기 전에 API 연결 상태를 읽지 못했습니다${lastError ? `: ${lastError}` : ''}`);
 }
 
 async function closeApp(app) {
@@ -198,7 +215,8 @@ async function statusOf(page) {
     return {
       status: s.ok ? s.value : null,
       env: e.ok ? e.value : null,
-      openai: a.ok ? a.value.connections.find((c) => c.id === 'openai') : null,
+      apiEnv: a && Array.isArray(a.connections) ? a : null,
+      openai: a && Array.isArray(a.connections) ? a.connections.find((c) => c.id === 'openai') ?? null : null,
     };
   });
 }
@@ -277,7 +295,7 @@ async function runScenario(dir, scenarioId) {
     if (mode === 'mock' && first.env.liveModelAllowed) throw new Error('MOCK 실행인데 실제 모델 게이트가 열려 있습니다');
     if (mode === 'live') {
       if (!first.env.liveModelAllowed) throw new Error('LIVE 게이트가 앱에서 열리지 않았습니다');
-      if (!first.openai?.key?.saved) throw new Error('저장된 OpenAI API Key 가 없습니다. 키를 새로 입력하거나 삭제하지 말고 기존 저장을 확인하세요.');
+      assertOpenAiKeySaved(first.apiEnv);
     }
     await ensureVirtualCredentials(app.page, first.env);
     await startScenario(app.page, scenarioId);

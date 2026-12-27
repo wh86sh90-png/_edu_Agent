@@ -62,6 +62,8 @@ export function assertScenarioResult(
     enrollApproved?: boolean;
   },
 ): void;
+export function openaiConnection(apiEnv: unknown): { id?: string; key?: { saved?: boolean; savedAt?: string } } | null;
+export function assertOpenAiKeySaved(apiEnv: unknown): { saved: true; savedAt: string };
 export function assertUsageDelta(
   mode: string,
   before: { requests: number; inputTokens?: number; outputTokens?: number },
