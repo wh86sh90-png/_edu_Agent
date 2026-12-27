@@ -22,3 +22,8 @@ jobs:
       - run: npm run build
       - name: Electron 스모크(실계정 연동 없음, 게이트 닫힘 확인)
         run: xvfb-run -a npm run smoke
+      - name: M1 MOCK 통합 시험(실제 API 호출 없음)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gnome-keyring
+          xvfb-run -a npm run m1:integration

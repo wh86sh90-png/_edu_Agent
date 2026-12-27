@@ -1,0 +1,64 @@
+import { describe, expect, it } from 'vitest';
+import {
+  approvalAction,
+  assertBudgetWithinCap,
+  assertInitialState,
+  assertLiveAllowed,
+  assertScenarioResult,
+  assertUsageDelta,
+  parseArgs,
+  readBudgetSnapshot,
+  scenarioIds,
+  seedLmsData,
+} from '../../scripts/m1-integration-plan.mjs';
+
+describe('M1 통합 시험 규칙', () => {
+  it('기본 인자는 MOCK 이고 LIVE 기본 시나리오는 A 이다', () => {
+    expect(parseArgs([])).toMatchObject({ live: false, scenario: 'all' });
+    expect(parseArgs(['--live'])).toMatchObject({ live: true, scenario: 'A' });
+    expect(scenarioIds('all')).toEqual(['A', 'B', 'C', 'D', 'E']);
+  });
+
+  it('LIVE 는 MacBook 과 두 게이트가 있을 때만 허용한다', () => {
+    expect(() => assertLiveAllowed({ live: true, platform: 'linux', env: {} })).toThrow(/MOCK/);
+    expect(() => assertLiveAllowed({ live: true, platform: 'darwin', env: {} })).toThrow(/AI_LAB_ALLOW_API/);
+    expect(() =>
+      assertLiveAllowed({
+        live: true,
+        platform: 'darwin',
+        env: { AI_LAB_ALLOW_API: 'USER_APPROVED_COST:openai', AI_LAB_ALLOW_M1_LIVE: 'USER_APPROVED_COST' },
+      }),
+    ).not.toThrow();
+    expect(() => assertLiveAllowed({ live: false, platform: 'linux', env: {} })).not.toThrow();
+  });
+
+  it('초기 상태와 예산 상한을 검사하고 누적 예산을 줄이지 않는다', () => {
+    const seed = seedLmsData();
+    expect(() => assertInitialState('A', seed)).not.toThrow();
+    expect(() => assertInitialState('B', seed)).not.toThrow();
+    expect(() => assertBudgetWithinCap({ requests: 80, costUsd: 0.2 })).not.toThrow();
+    expect(() => assertBudgetWithinCap({ requests: 81, costUsd: 0.01 })).toThrow(/80/);
+    expect(readBudgetSnapshot(null).requests).toBe(0);
+    expect(() => assertUsageDelta('mock', { requests: 5 }, { requests: 5, costUsd: 0.01 })).not.toThrow();
+    expect(() => assertUsageDelta('mock', { requests: 5 }, { requests: 6, costUsd: 0.01 })).toThrow(/MOCK/);
+    expect(() => assertUsageDelta('live', { requests: 5 }, { requests: 4, costUsd: 0.01 })).toThrow(/줄어들면/);
+  });
+
+  it('승인 판정은 로그인만 공통 승인하고 LIVE 신청은 A 에서만 승인한다', () => {
+    expect(approvalAction('A', '승인 요청: 로그인 / 대상 모의 LMS 가상 계정', 'live')).toBe('approve');
+    expect(approvalAction('A', '승인 요청: "수강 신청" 클릭(상태 변경) / 대상 개인정보 보호 교육', 'live')).toBe('approve');
+    expect(approvalAction('B', '승인 요청: "수강 신청" 클릭(상태 변경) / 대상 산업안전 교육', 'live')).toBe('reject');
+    expect(approvalAction('D', '승인 요청: "수강 신청" 클릭(상태 변경) / 대상 개인정보 보호 교육', 'live')).toBe('reject');
+  });
+
+  it('시나리오 성공은 신청 내역과 진도율로 판정한다', () => {
+    const seed = seedLmsData();
+    expect(() => assertScenarioResult('C', { lms: seed, status: 'FAILED', verdict: '신청 내역 없음', note: '' })).not.toThrow();
+    expect(() =>
+      assertScenarioResult('A', {
+        lms: { ...seed, enrollments: [...seed.enrollments, { userId: 'EMP-0001', courseId: 'C-101', progress: 0 }] },
+        status: 'SUCCEEDED',
+      }),
+    ).not.toThrow();
+  });
+});

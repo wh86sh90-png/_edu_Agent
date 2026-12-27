@@ -1,0 +1,61 @@
+export const M1_MAX_REQUESTS: number;
+export const M1_MAX_COST_USD: number;
+export const LIVE_API_GATE: string;
+export const LIVE_M1_GATE: string;
+
+export interface ScenarioPlan {
+  id: string;
+  title: string;
+  request: string;
+  goalKind: string;
+  courseId: string;
+  courseTitle: string;
+  approveEnroll: boolean;
+}
+
+export const SCENARIO_PLAN: Record<string, ScenarioPlan>;
+
+export interface BudgetSnapshot {
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
+  missing: boolean;
+}
+
+export interface LmsEnrollment {
+  userId: string;
+  courseId: string;
+  progress?: number;
+  completed?: boolean;
+}
+
+export interface LmsSeed {
+  users: Array<{ id: string; name: string; password: string }>;
+  courses: Array<{ id: string; title: string; closed: boolean }>;
+  enrollments: LmsEnrollment[];
+  flags: Record<string, unknown>;
+}
+
+export function parseArgs(argv: string[]): { live: boolean; scenario: string; userData: string };
+export function scenarioIds(scenario: string): string[];
+export function assertLiveAllowed(input: { live: boolean; platform: string; env: NodeJS.ProcessEnv }): void;
+export function readBudgetSnapshot(raw: string | null): BudgetSnapshot;
+export function assertBudgetWithinCap(budget: { requests: number; costUsd: number }): void;
+export function seedLmsData(): LmsSeed;
+export function enrollment(data: { enrollments?: LmsEnrollment[] }, courseId: string): LmsEnrollment | null;
+export function assertInitialState(scenarioId: string, data: LmsSeed): void;
+export function approvalAction(scenarioId: string, banner: string, mode: string): 'none' | 'approve' | 'reject';
+export function assertScenarioResult(
+  scenarioId: string,
+  result: {
+    mode?: string;
+    status?: string;
+    verdict?: string;
+    note?: string;
+    lms: LmsSeed;
+    pdfCourseIds?: Array<string | null>;
+    enrollApproved?: boolean;
+  },
+): void;
+export function assertUsageDelta(mode: string, before: { requests: number }, after: { requests: number; costUsd: number }): void;

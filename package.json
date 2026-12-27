@@ -17,7 +17,9 @@
     "lint": "eslint .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "smoke": "node scripts/smoke.mjs"
+    "smoke": "node scripts/smoke.mjs",
+    "m1:integration": "node scripts/m1-integration.mjs",
+    "m1:integration:live": "node scripts/m1-integration.mjs --live"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",
