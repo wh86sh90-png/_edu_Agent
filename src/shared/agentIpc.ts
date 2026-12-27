@@ -35,6 +35,8 @@ export interface AgentEnv {
   credentialsSaved: boolean;
   limits: AgentLimitsView;
   liveModelAllowed: boolean;
+  m1LiveAllowed: boolean;
+  apiGateOpen: boolean;
   liveModelReason: string;
   scenarios: Array<{ id: string; title: string }>;
 }

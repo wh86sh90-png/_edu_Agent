@@ -3,6 +3,7 @@ import {
   approvalAction,
   assertBudgetWithinCap,
   assertInitialState,
+  assertBothGatesClosed,
   assertLiveAllowed,
   assertLiveBudgetPresent,
   assertLiveScenario,
@@ -69,6 +70,16 @@ describe('M1 통합 시험 규칙', () => {
     expect(approvalAction('D', '승인 요청: "수강 신청" 클릭(상태 변경) / 대상 개인정보 보호 교육', 'live')).toBe('reject');
     expect(approvalAction('A', '승인 요청: 로그인 / 대상 다른 계정', 'live')).toBe('reject');
     expect(approvalAction('A', '승인 요청: "수강 신청" 클릭(상태 변경) / 대상 산업안전 교육', 'live')).toBe('reject');
+  });
+
+  it('실제 모델 게이트와 API 게이트가 모두 닫혀 있을 때만 종료 확인을 통과한다', () => {
+    expect(assertBothGatesClosed({ m1LiveAllowed: false, apiGateOpen: false })).toEqual({
+      liveModelGateClosed: true,
+      apiGateClosed: true,
+    });
+    expect(() => assertBothGatesClosed({ m1LiveAllowed: true, apiGateOpen: false })).toThrow(/실제 모델 게이트/);
+    expect(() => assertBothGatesClosed({ m1LiveAllowed: false, apiGateOpen: true })).toThrow(/API 게이트/);
+    expect(() => assertBothGatesClosed({ m1LiveAllowed: false })).toThrow(/API 게이트/);
   });
 
   it('API 환경 응답에서 저장된 OpenAI 키만 확인하고 키 값은 보지 않는다', () => {

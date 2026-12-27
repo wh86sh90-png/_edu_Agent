@@ -64,6 +64,10 @@ export function assertScenarioResult(
 ): void;
 export function openaiConnection(apiEnv: unknown): { id?: string; key?: { saved?: boolean; savedAt?: string } } | null;
 export function assertOpenAiKeySaved(apiEnv: unknown): { saved: true; savedAt: string };
+export function assertBothGatesClosed(snap: { m1LiveAllowed?: boolean | null; apiGateOpen?: boolean | null } | null): {
+  liveModelGateClosed: true;
+  apiGateClosed: true;
+};
 export function assertUsageDelta(
   mode: string,
   before: { requests: number; inputTokens?: number; outputTokens?: number },
