@@ -1,0 +1,463 @@
+// M1 통합 시험: Electron 스모크와 같은 CDP 기동에 Playwright 를 붙인다.
+// 기본은 MOCK. LIVE 는 --live 와 MacBook, 두 게이트가 모두 있을 때만 연다.
+// 브라우저는 모델/스크립트 모델이 조작하고, 이 스크립트는 Test Lab 화면만 누른다.
+// 사용: npm run build && node scripts/m1-integration.mjs
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync, readlinkSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { createRequire } from 'node:module';
+import { chromium } from 'playwright-core';
+import {
+  LIVE_API_GATE,
+  LIVE_M1_GATE,
+  M1_MAX_COST_USD,
+  M1_MAX_REQUESTS,
+  SCENARIO_PLAN,
+  approvalAction,
+  assertBudgetWithinCap,
+  assertInitialState,
+  assertLiveAllowed,
+  assertLiveBudgetPresent,
+  assertLiveScenario,
+  assertScenarioResult,
+  assertUsageDelta,
+  lockPidFromTarget,
+  parseArgs,
+  parseBudgetFile,
+  readBudgetSnapshot,
+  scenarioIds,
+  seedLmsData,
+} from './m1-integration-plan.mjs';
+
+const require = createRequire(import.meta.url);
+const electronPath = require('electron');
+const args = parseArgs(process.argv.slice(2));
+const mode = args.live ? 'live' : 'mock';
+
+let earlyError = '';
+try {
+  assertLiveAllowed({ live: args.live, platform: process.platform, env: process.env });
+  assertLiveScenario(args.live, args.scenario);
+} catch (e) {
+  earlyError = e instanceof Error ? e.message : String(e);
+}
+
+/** Linux CI/클라우드는 safeStorage 가 basic_text 이면 저장을 거부한다. 시험용 Secret Service 세션에서만 모의 계정을 저장한다. */
+if (!earlyError && process.platform === 'linux' && !process.env.M1_INTEGRATION_SESSION) {
+  const inner = [
+    'echo "" | gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1 || true',
+    'eval "$(gnome-keyring-daemon --start --components=secrets)"',
+    'export M1_INTEGRATION_SESSION=1',
+    `exec ${JSON.stringify(process.execPath)} ${JSON.stringify(new URL(import.meta.url).pathname)} ${process.argv.slice(2).map((a) => JSON.stringify(a)).join(' ')}`,
+  ].join('\n');
+  const wrapped = spawnSync('dbus-run-session', ['--', 'bash', '-lc', inner], { stdio: 'inherit', env: process.env });
+  process.exit(wrapped.status ?? 1);
+}
+const ROOT = join(dirname(new URL(import.meta.url).pathname), '..');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function realUserDataDir() {
+  if (process.platform === 'darwin') return join(homedir(), 'Library', 'Application Support', 'ai-provider-test-lab');
+  return join(homedir(), '.config', 'ai-provider-test-lab');
+}
+
+function userDataDir() {
+  if (args.userData) return args.userData;
+  // MOCK 은 MacBook 에서도 임시 데이터를 쓴다. LIVE 만 기존 앱 데이터와 보안 저장소를 쓴다.
+  if (mode === 'live') return realUserDataDir();
+  return mkdtempSync(join(tmpdir(), 'lab-m1-integration-'));
+}
+
+function processAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function assertAppDataFree(dir) {
+  const lock = join(dir, 'SingletonLock');
+  if (existsSync(lock)) {
+    let pid = null;
+    try {
+      pid = lockPidFromTarget(readlinkSync(lock));
+    } catch {
+      pid = null;
+    }
+    if (!pid || processAlive(pid)) {
+      throw new Error('같은 앱 데이터 경로로 Test Lab 이 이미 실행 중입니다. 종료한 뒤 다시 시작하세요.');
+    }
+  }
+  const listed = spawnSync('ps', ['-ax', '-o', 'pid=,command='], { encoding: 'utf8' });
+  const needle = `--user-data-dir=${dir}`;
+  if ((listed.stdout ?? '').split('\n').some((line) => line.includes(needle) && !line.includes('m1-integration.mjs'))) {
+    throw new Error('같은 앱 데이터 경로로 Test Lab 이 이미 실행 중입니다. 종료한 뒤 다시 시작하세요.');
+  }
+}
+
+function budgetPath(dir) {
+  return join(dir, 'lab', 'api-budget.m1-openai.json');
+}
+
+function lmsPath(dir) {
+  return join(dir, 'mock-lms', 'data.json');
+}
+
+function readJson(path) {
+  if (!existsSync(path)) return null;
+  return JSON.parse(readFileSync(path, 'utf8'));
+}
+
+function readBudget(dir) {
+  const path = budgetPath(dir);
+  if (!existsSync(path)) return readBudgetSnapshot(null);
+  return parseBudgetFile(readFileSync(path, 'utf8'));
+}
+
+function readBudgetRaw(dir) {
+  const path = budgetPath(dir);
+  if (!existsSync(path)) return null;
+  return readFileSync(path, 'utf8');
+}
+
+function resetLmsOnly(dir) {
+  mkdirSync(join(dir, 'mock-lms'), { recursive: true });
+  writeFileSync(lmsPath(dir), `${JSON.stringify(seedLmsData(), null, 2)}\n`, { mode: 0o600 });
+}
+
+function childEnv(forceClosed = false) {
+  const env = { ...process.env };
+  delete env.ELECTRON_RENDERER_URL;
+  if (mode === 'mock' || forceClosed) {
+    env.AI_LAB_ALLOW_API = '';
+    env.AI_LAB_ALLOW_M1_LIVE = '';
+    env.AI_LAB_ALLOW_LIVE = '';
+  }
+  return env;
+}
+
+async function waitForPage(port) {
+  for (let i = 0; i < 50; i += 1) {
+    try {
+      const list = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
+      if (list.some((t) => t.type === 'page' && String(t.url).startsWith('file://'))) return;
+    } catch {
+      /* 기동 중 */
+    }
+    await sleep(400);
+  }
+  throw new Error('Electron 화면을 찾지 못했습니다. Test Lab 이 이미 실행 중이면 종료한 뒤 다시 시도하세요.');
+}
+
+async function launchApp(dir, forceClosed = false) {
+  assertAppDataFree(dir);
+  const port = 9500 + Math.floor(Math.random() * 200);
+  const launchArgs = ['.', `--user-data-dir=${dir}`, `--remote-debugging-port=${port}`];
+  if (process.platform !== 'darwin') launchArgs.splice(1, 0, '--no-sandbox', '--password-store=gnome-libsecret');
+  const child = spawn(electronPath, launchArgs, { cwd: ROOT, stdio: 'ignore', env: childEnv(forceClosed) });
+  let exited = false;
+  child.on('exit', () => {
+    exited = true;
+  });
+  try {
+    await waitForPage(port);
+  } catch (e) {
+    child.kill();
+    if (exited) throw new Error('Electron 이 바로 종료되었습니다. 같은 앱 데이터를 쓰는 Test Lab 을 종료하세요.');
+    throw e;
+  }
+  const browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`);
+  const context = browser.contexts()[0];
+  const page = context?.pages().find((p) => p.url().startsWith('file://')) ?? context?.pages()[0];
+  if (!page) {
+    child.kill();
+    throw new Error('Playwright 가 Electron 화면을 열지 못했습니다');
+  }
+  await page.getByRole('heading', { name: /M1 브라우저 에이전트/ }).waitFor({ timeout: 20_000 });
+  return { child, browser, page };
+}
+
+async function closeApp(app) {
+  try {
+    await app.browser.close();
+  } catch {
+    /* 연결 종료 */
+  }
+  app.child.kill();
+  await sleep(400);
+}
+
+async function statusOf(page) {
+  return page.evaluate(async () => {
+    const s = await window.agentLab.status();
+    const e = await window.agentLab.env();
+    const a = await window.apiLab.env();
+    return {
+      status: s.ok ? s.value : null,
+      env: e.ok ? e.value : null,
+      openai: a.ok ? a.value.connections.find((c) => c.id === 'openai') : null,
+    };
+  });
+}
+
+async function ensureVirtualCredentials(page, env) {
+  if (env?.credentialsSaved) return;
+  if (mode === 'live') throw new Error('MacBook 에 모의 LMS 가상 계정 저장이 없습니다. 기존 앱에서 가상 계정을 저장한 뒤 다시 실행하세요.');
+  const panel = page.locator('.agent-panel');
+  await panel.getByLabel('가상 아이디').fill('EMP-0001');
+  await panel.getByLabel('가상 비밀번호').fill('mock-lms-pass-0001');
+  await panel.getByRole('button', { name: '자격증명 저장' }).click();
+  try {
+    await page.getByText('가상 계정 저장: 됨').waitFor({ timeout: 10_000 });
+  } catch {
+    const message = await panel.locator('.message').textContent().catch(() => '');
+    throw new Error(`가상 계정 저장에 실패했습니다${message ? `: ${message}` : ''}`);
+  }
+}
+
+async function startScenario(page, scenarioId) {
+  const plan = SCENARIO_PLAN[scenarioId];
+  const panel = page.locator('.agent-panel');
+  if (mode === 'mock') {
+    await panel.getByRole('button', { name: `시나리오 ${scenarioId}` }).click();
+    return;
+  }
+  await panel.getByLabel('실제 모델 요청').fill(plan.request);
+  await panel.getByLabel('목표').selectOption(plan.goalKind);
+  await panel.getByLabel('과정 ID').fill(plan.courseId);
+  await panel.getByLabel('과정명').fill(plan.courseTitle);
+  await panel.getByRole('button', { name: '실제 모델로 실행' }).click();
+}
+
+function bannerOf(pending) {
+  if (!pending) return '';
+  return `승인 요청: ${pending.subject.action} / 대상 ${pending.subject.target}`;
+}
+
+async function clickPanel(page, name) {
+  await page.locator('.agent-panel').getByRole('button', { name, exact: true }).click();
+}
+
+async function exerciseControl(page, notes) {
+  const deadline = Date.now() + 60_000;
+  while (Date.now() < deadline) {
+    const snap = await statusOf(page);
+    const st = snap.status?.task?.status;
+    if (st === 'RUNNING' || st === 'WAITING_APPROVAL') break;
+    if (['SUCCEEDED', 'FAILED', 'STOPPED', 'BUDGET_EXHAUSTED'].includes(st)) return;
+    await sleep(300);
+  }
+  await clickPanel(page, '일시정지');
+  await sleep(500);
+  let snap = await statusOf(page);
+  notes.push(`일시정지 후 상태 ${snap.status?.task?.status ?? '없음'}`);
+  await clickPanel(page, '재개');
+  await sleep(400);
+  await clickPanel(page, '제어권 인수');
+  await sleep(500);
+  snap = await statusOf(page);
+  notes.push(`제어권 인수 후 상태 ${snap.status?.task?.status ?? '없음'}`);
+  await clickPanel(page, '제어권 반환');
+  await sleep(400);
+}
+
+async function runScenario(dir, scenarioId) {
+  resetLmsOnly(dir);
+  const before = readJson(lmsPath(dir));
+  assertInitialState(scenarioId, before);
+  const app = await launchApp(dir);
+  const notes = [];
+  let enrollApproved = false;
+  try {
+    const first = await statusOf(app.page);
+    if (!first.env?.lmsOrigin?.startsWith('http://127.0.0.1:')) throw new Error('모의 LMS 가 루프백에서 시작되지 않았습니다');
+    if (mode === 'mock' && first.env.liveModelAllowed) throw new Error('MOCK 실행인데 실제 모델 게이트가 열려 있습니다');
+    if (mode === 'live') {
+      if (!first.env.liveModelAllowed) throw new Error('LIVE 게이트가 앱에서 열리지 않았습니다');
+      if (!first.openai?.key?.saved) throw new Error('저장된 OpenAI API Key 가 없습니다. 키를 새로 입력하거나 삭제하지 말고 기존 저장을 확인하세요.');
+    }
+    await ensureVirtualCredentials(app.page, first.env);
+    await startScenario(app.page, scenarioId);
+    const timeoutMs = mode === 'live' ? 6 * 60_000 : 90_000;
+    const deadline = Date.now() + timeoutMs;
+    let controlDone = scenarioId !== 'D' || mode !== 'live';
+    let last = null;
+    while (Date.now() < deadline) {
+      last = await statusOf(app.page);
+      const pending = last.status?.pendingApproval;
+      if (pending) {
+        const action = approvalAction(scenarioId, bannerOf(pending), mode);
+        if (action === 'approve' || action === 'reject') {
+          if (action === 'approve' && /수강 신청/.test(pending.subject.action)) enrollApproved = true;
+          await app.page.locator('.agent-panel .banner').getByRole('button', { name: action === 'approve' ? '승인' : '거부' }).click();
+          notes.push(`${action === 'approve' ? '승인' : '거부'}: ${pending.subject.action} / ${pending.subject.target}`);
+        }
+      } else if (!controlDone && ['RUNNING', 'PAUSED', 'USER_CONTROL'].includes(last.status?.task?.status)) {
+        await exerciseControl(app.page, notes);
+        controlDone = true;
+      }
+      const st = last.status?.task?.status;
+      if (st && ['SUCCEEDED', 'FAILED', 'STOPPED', 'BUDGET_EXHAUSTED'].includes(st) && !last.status.busy) break;
+      await sleep(400);
+    }
+    last = await statusOf(app.page);
+    const task = last.status?.task;
+    if (!task || !['SUCCEEDED', 'FAILED', 'STOPPED', 'BUDGET_EXHAUSTED'].includes(task.status)) {
+      throw new Error(`시나리오 ${scenarioId} 가 제한 시간 안에 끝나지 않았습니다`);
+    }
+    if (!controlDone) notes.push('제어권 확인을 작업 종료 전에 수행하지 못했습니다');
+    const lms = readJson(lmsPath(dir));
+    const pdfCourseIds = (last.status.downloads ?? []).filter((d) => d.isPdf).map((d) => d.courseId);
+    const result = {
+      mode,
+      status: task.status,
+      verdict: task.verdict ? `${task.verdict.ok ? '확인' : '미확인'} ${task.verdict.evidence}` : '',
+      note: task.note ?? '',
+      lms,
+      pdfCourseIds,
+      enrollApproved,
+      events: (last.status.events ?? []).map((e) => e.summary),
+      usage: last.status.apiUsage,
+    };
+    assertScenarioResult(scenarioId, result);
+    return {
+      id: scenarioId,
+      ok: true,
+      status: task.status,
+      verdict: result.verdict,
+      note: result.note,
+      pdfCourseIds,
+      enrollApproved,
+      approvals: notes,
+      usage: result.usage,
+      events: result.events.slice(-8),
+    };
+  } finally {
+    await closeApp(app);
+  }
+}
+
+async function assertGatesClosed(dir) {
+  const app = await launchApp(dir, true);
+  try {
+    const snap = await statusOf(app.page);
+    if (snap.env?.liveModelAllowed) throw new Error('종료 확인에서 실제 모델 게이트가 닫히지 않았습니다');
+    return true;
+  } finally {
+    await closeApp(app);
+  }
+}
+
+function writeReport(report) {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const dir = join(ROOT, 'reports');
+  mkdirSync(dir, { recursive: true });
+  const jsonPath = join(dir, `m1-integration-${stamp}.json`);
+  const mdPath = join(dir, `m1-integration-${stamp}.md`);
+  writeFileSync(jsonPath, `${JSON.stringify(report, null, 2)}\n`);
+  const lines = [
+    `# M1 통합 시험 보고서`,
+    ``,
+    `- 모드: ${report.mode}`,
+    `- 플랫폼: ${report.platform}`,
+    `- 시작: ${report.startedAt}`,
+    `- 종료: ${report.finishedAt}`,
+    `- 결과: ${report.ok ? 'PASS' : 'FAIL'}`,
+    `- API 게이트: ${report.gatesClosed ? '종료 후 닫힘 확인' : '닫힘 확인 실패'}`,
+    `- M1 사용량 전: ${report.budgetBefore.requests}회 / 입력 ${report.budgetBefore.inputTokens} / 출력 ${report.budgetBefore.outputTokens} / $${report.budgetBefore.costUsd.toFixed(4)}`,
+    `- M1 사용량 후: ${report.budgetAfter.requests}회 / 입력 ${report.budgetAfter.inputTokens} / 출력 ${report.budgetAfter.outputTokens} / $${report.budgetAfter.costUsd.toFixed(4)} (상한 ${M1_MAX_REQUESTS}회 / $${M1_MAX_COST_USD.toFixed(2)})`,
+    ``,
+    `## 시나리오`,
+    ``,
+  ];
+  for (const s of report.scenarios) {
+    lines.push(`### ${s.id} ${SCENARIO_PLAN[s.id]?.title ?? ''}`);
+    lines.push(`- 판정: ${s.ok ? 'PASS' : 'FAIL'}`);
+    lines.push(`- 작업 상태: ${s.status ?? '-'}`);
+    lines.push(`- 근거: ${s.verdict || s.error || '-'}`);
+    if (s.approvals?.length) lines.push(`- 승인 처리: ${s.approvals.join(' | ')}`);
+    lines.push('');
+  }
+  if (report.error) lines.push(`오류: ${report.error}`, '');
+  lines.push('API Key 값과 비밀번호는 기록하지 않습니다. 실제 연수기관에는 접속하지 않았습니다.');
+  writeFileSync(mdPath, `${lines.join('\n')}\n`);
+  return { jsonPath, mdPath };
+}
+
+async function main() {
+  const startedAt = new Date().toISOString();
+  const report = {
+    mode,
+    platform: process.platform,
+    startedAt,
+    finishedAt: '',
+    ok: false,
+    gatesClosed: false,
+    budgetBefore: readBudgetSnapshot(null),
+    budgetAfter: readBudgetSnapshot(null),
+    scenarios: [],
+    error: '',
+  };
+  const dir = userDataDir();
+  try {
+    if (!existsSync(join(ROOT, 'out', 'main', 'index.js'))) throw new Error('먼저 npm run build 를 실행하세요');
+    assertLiveAllowed({ live: args.live, platform: process.platform, env: process.env });
+    if (mode === 'live' && (process.env.AI_LAB_ALLOW_API !== LIVE_API_GATE || process.env.AI_LAB_ALLOW_M1_LIVE !== LIVE_M1_GATE)) {
+      throw new Error('LIVE 게이트가 없습니다');
+    }
+    if (earlyError) throw new Error(earlyError);
+    mkdirSync(dir, { recursive: true });
+    assertAppDataFree(dir);
+    if (mode === 'live') report.budgetBefore = assertLiveBudgetPresent(readBudgetRaw(dir));
+    else report.budgetBefore = readBudget(dir);
+    assertBudgetWithinCap(report.budgetBefore);
+    if (mode === 'live' && (report.budgetBefore.requests >= M1_MAX_REQUESTS || report.budgetBefore.costUsd >= M1_MAX_COST_USD)) {
+      throw new Error('누적 예산이 상한에 도달해 LIVE 를 시작하지 않습니다');
+    }
+    for (const id of scenarioIds(args.scenario)) {
+      try {
+        const row = await runScenario(dir, id);
+        report.scenarios.push(row);
+        console.log(`ok   시나리오 ${id} ${row.status}`);
+      } catch (e) {
+        const error = e instanceof Error ? e.message : String(e);
+        report.scenarios.push({ id, ok: false, error });
+        console.log(`FAIL 시나리오 ${id}: ${error}`);
+        throw e;
+      }
+    }
+    report.budgetAfter = readBudget(dir);
+    assertUsageDelta(mode, report.budgetBefore, report.budgetAfter);
+    report.gatesClosed = await assertGatesClosed(dir);
+    report.ok = report.scenarios.every((s) => s.ok) && report.gatesClosed;
+  } catch (e) {
+    report.error = e instanceof Error ? e.message : String(e);
+    try {
+      report.budgetAfter = existsSync(dir) ? readBudget(dir) : report.budgetBefore;
+    } catch {
+      report.budgetAfter = report.budgetBefore;
+    }
+    if (earlyError) {
+      report.gatesClosed = true;
+    } else {
+      try {
+        if (existsSync(dir)) report.gatesClosed = await assertGatesClosed(dir);
+      } catch (closeErr) {
+        report.gatesClosed = false;
+        const closeMsg = closeErr instanceof Error ? closeErr.message : String(closeErr);
+        report.error = report.error ? `${report.error} / ${closeMsg}` : closeMsg;
+      }
+    }
+    report.ok = false;
+  }
+  report.finishedAt = new Date().toISOString();
+  const paths = writeReport(report);
+  console.log(`보고서: ${paths.mdPath}`);
+  console.log(report.ok ? 'M1 통합 시험 PASS' : `M1 통합 시험 FAIL: ${report.error}`);
+  process.exit(report.ok ? 0 : 1);
+}
+
+await main();
