@@ -1,7 +1,7 @@
 import type { IpcOutcome, LabEnv, ResultRow, RunKind, RunOutput } from '../shared/ipc';
 import type { SessionSummary } from '../shared/types';
 import type { ApiEnv, ApiResultRow, ApiRunKind, ApiVendorId } from '../shared/apiIpc';
-import type { AgentEnv, AgentStatusView } from '../shared/agentIpc';
+import type { AgentEnv, AgentStatusView, CredentialPrecheck } from '../shared/agentIpc';
 import type { IpcOutcome as AgentOutcome } from '../shared/ipc';
 
 export interface LabApi {
@@ -27,6 +27,7 @@ export interface ApiLabApi {
 export interface AgentLabApi {
   env(): Promise<AgentOutcome<AgentEnv>>;
   saveCredentials(userId: string, password: string): Promise<AgentOutcome<void>>;
+  precheckCredentials(): Promise<AgentOutcome<CredentialPrecheck>>;
   startMock(id: string): Promise<AgentOutcome<void>>;
   startLive(request: string, goal: { kind: string; courseId?: string; courseTitle?: string }): Promise<AgentOutcome<void>>;
   resumeRecovered(taskId: string): Promise<AgentOutcome<void>>;

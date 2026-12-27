@@ -247,3 +247,73 @@ export function assertUsageDelta(mode, before, after) {
     throw new Error('누적 토큰 수가 줄어들면 안 됩니다');
   }
 }
+
+/** 보고서와 오류 문구에서 비밀번호·API Key 형태를 지운다. */
+export function redactReport(value, secrets = []) {
+  if (typeof value === 'string') {
+    let out = value;
+    for (const s of ['mock-lms-pass-0001', ...secrets]) {
+      if (typeof s === 'string' && s.length > 0) out = out.split(s).join('[REDACTED]');
+    }
+    return out
+      .replace(/\b(?:sk-[A-Za-z0-9_-]{16,}|AIza[A-Za-z0-9_-]{20,}|AQ\.[A-Za-z0-9_-]{20,})\b/g, '[REDACTED]')
+      .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [REDACTED]')
+      .replace(/\b(lms_sid|password|pass|api_key|apiKey|token)=([^;\s&]+)/gi, '$1=[REDACTED]');
+  }
+  if (Array.isArray(value)) return value.map((v) => redactReport(v, secrets));
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redactReport(v, secrets)]));
+  }
+  return value;
+}
+
+/** 앱이 저장한 작업 이력에서 이번 시나리오의 작업만 읽는다. 이전 실행의 작업은 제외한다. */
+export function persistedTaskDetails(tasks, events, previousTaskIds) {
+  const previous = new Set(previousTaskIds ?? []);
+  const task = (Array.isArray(tasks) ? tasks : [])
+    .filter((t) => t && !previous.has(t.id))
+    .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
+    .at(-1);
+  if (!task) return null;
+  return {
+    task,
+    events: (Array.isArray(events) ? events : []).filter((e) => e?.taskId === task.id),
+  };
+}
+
+/** 성공·실패와 관계없이 보고서에 남길 실행 기록. LMS 사용자 정보는 넣지 않는다. */
+export function scenarioDetails(scenarioId, details, snapshot, lms) {
+  const task = snapshot?.task ?? null;
+  const events = snapshot?.events ?? [];
+  const enrollments = Array.isArray(lms?.enrollments)
+    ? lms.enrollments.map((e) => ({ userId: e.userId, courseId: e.courseId, progress: e.progress ?? null, completed: e.completed ?? null }))
+    : null;
+  const courseId = SCENARIO_PLAN[scenarioId]?.courseId;
+  return {
+    ...details,
+    ...(task
+      ? {
+          taskId: task.id,
+          status: task.status,
+          verdict: task.verdict ? `${task.verdict.ok ? '확인' : '미확인'} ${task.verdict.evidence}` : (details.verdict ?? ''),
+          note: task.note ?? details.note ?? '',
+          ...(typeof task.modelCalls === 'number' ? { modelCalls: task.modelCalls } : {}),
+          ...(typeof task.toolCalls === 'number' ? { toolCalls: task.toolCalls } : {}),
+        }
+      : {}),
+    ...(snapshot
+      ? {
+          events: events.map((e) => (typeof e === 'string' ? e : e.summary)),
+          eventLog: events.map((e) => (typeof e === 'string' ? { at: '', type: '', summary: e } : { at: e.at ?? '', type: e.type ?? '', summary: e.summary ?? '' })),
+        }
+      : {}),
+    ...(snapshot?.apiUsage ? { usage: snapshot.apiUsage } : {}),
+    ...(snapshot?.downloads ? { pdfCourseIds: snapshot.downloads.filter((d) => d.isPdf).map((d) => d.courseId) } : {}),
+    lms: {
+      readable: enrollments !== null,
+      courseId: courseId ?? null,
+      enrolled: enrollments !== null && courseId ? enrollments.some((e) => e.userId === 'EMP-0001' && e.courseId === courseId) : null,
+      enrollments: enrollments ?? [],
+    },
+  };
+}

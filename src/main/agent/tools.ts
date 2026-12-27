@@ -1,4 +1,4 @@
-import type { BrowserEngine } from '../browser/engine';
+import { loginFailureMessage, type BrowserEngine, type LoginResult } from '../browser/engine';
 import { isStateChangingClick, loginApprovalFingerprint } from '../browser/policy';
 import type { SnapshotElement } from '../browser/types';
 import type { ObjectSchema } from './schema';
@@ -29,7 +29,7 @@ export interface ToolOutcome {
 export interface ToolContext {
   engine: BrowserEngine;
   /** 저장된 가상 자격증명으로 로그인한다. 값은 이 함수 밖으로 나가지 않는다. */
-  login: () => Promise<{ ok: boolean; reason: 'ok' | 'credentials' }>;
+  login: () => Promise<LoginResult>;
   /** 현재 화면에서 앱이 읽은 과정명(승인 대상 표시용) */
   courseTitleOnPage: () => Promise<string | null>;
 }
@@ -186,7 +186,11 @@ export function buildTools(): ToolDef[] {
       run: async (_a, ctx) => {
         const r = await ctx.login();
         if (r.ok) return { result: { ok: true, reason: 'ok' }, summary: '로그인 성공' };
-        return { result: { ok: false, reason: r.reason }, summary: '로그인 실패: 자격증명 오류' };
+        const message = loginFailureMessage(r);
+        return {
+          result: { ok: false, reason: r.reason, ...(r.reason === 'credentials' ? {} : { message }) },
+          summary: message,
+        };
       },
     },
   ];

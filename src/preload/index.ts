@@ -29,6 +29,7 @@ contextBridge.exposeInMainWorld('apiLab', {
 contextBridge.exposeInMainWorld('agentLab', {
   env: () => ipcRenderer.invoke(AGENT_IPC.env),
   saveCredentials: (userId: string, password: string) => ipcRenderer.invoke(AGENT_IPC.saveCredentials, userId, password),
+  precheckCredentials: () => ipcRenderer.invoke(AGENT_IPC.precheckCredentials),
   startMock: (id: string) => ipcRenderer.invoke(AGENT_IPC.startMock, id),
   startLive: (request: string, goal: { kind: string; courseId?: string; courseTitle?: string }) => ipcRenderer.invoke(AGENT_IPC.startLive, request, goal),
   resumeRecovered: (taskId: string) => ipcRenderer.invoke(AGENT_IPC.resumeRecovered, taskId),

@@ -1,16 +1,25 @@
+import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ModelClient } from '../api/types';
-import { BrowserEngine } from '../browser/engine';
+import { BrowserEngine, loginFailureMessage } from '../browser/engine';
+import { loginApprovalFingerprint } from '../browser/policy';
+import { BrowserEngineError } from '../browser/types';
 import { MockLms, newScenarioToken } from '../../mock-lms/server';
 import { AgentEngine, DEFAULT_AGENT_LIMITS, type AgentLimits } from './engine';
-import { LmsCredentialStore } from './credentials';
+import { LmsCredentialStore, type LmsCredentials } from './credentials';
 import { HistoryStore, type TaskGoal, type TaskRecord } from './history';
 import { SCENARIOS, type ScenarioId } from './scenarios';
 import { ScriptedModelClient } from './scriptedModel';
 import { isApiVendorAllowed } from '../live/apiGate';
 import type { SecureStore } from '../security/secureStore';
-import type { AgentApiUsageView, AgentEnv, AgentStatusView } from '../../shared/agentIpc';
+import type { AgentApiUsageView, AgentEnv, AgentStatusView, CredentialPrecheck } from '../../shared/agentIpc';
+
+const REREGISTER_GUIDE = 'Test Lab 의 M1 브라우저 에이전트 화면에서 모의 LMS 가상 아이디와 가상 비밀번호를 다시 입력하고 [자격증명 저장]을 누른 뒤 시험을 다시 실행하세요.';
+
+function credentialFingerprint(c: LmsCredentials): string {
+  return createHash('sha256').update(JSON.stringify([c.userId, c.password])).digest('hex');
+}
 
 const LIVE_REASON = '실제 OpenAI API 호출은 비용·요청 수 보고 후 별도 승인 전까지 사용할 수 없습니다.';
 
@@ -50,6 +59,9 @@ export class AgentRuntime {
   private history: HistoryStore | null = null;
   private limits: AgentLimits = { ...DEFAULT_AGENT_LIMITS };
   private starting = false;
+  private precheckEngine: BrowserEngine | null = null;
+  private verifiedCredentials: { fingerprint: string; at: number } | null = null;
+  private stopped = false;
   readonly credentials: LmsCredentialStore;
 
   constructor(
@@ -61,6 +73,7 @@ export class AgentRuntime {
   }
 
   async start(): Promise<void> {
+    this.stopped = false;
     const token = newScenarioToken();
     this.lms = new MockLms({ dataFile: join(this.userData, 'mock-lms', 'data.json'), scenarioToken: token });
     await this.lms.start();
@@ -81,6 +94,8 @@ export class AgentRuntime {
   }
 
   async stop(): Promise<void> {
+    this.stopped = true;
+    await this.precheckEngine?.close().catch(() => undefined);
     await this.agent?.stop().catch(() => undefined);
     await this.engine?.close().catch(() => undefined);
     await this.lms?.stop().catch(() => undefined);
@@ -112,7 +127,94 @@ export class AgentRuntime {
     if (typeof userId !== 'string' || typeof password !== 'string' || userId.length < 1 || userId.length > 40 || password.length < 1 || password.length > 80) {
       throw new Error('자격증명 형식이 올바르지 않습니다');
     }
+    this.verifiedCredentials = null;
     await this.credentials.save({ userId, password });
+    this.verifiedCredentials = null;
+  }
+
+  /** 통합 시험이 시나리오를 시작하기 전에 호출한다. 저장된 자격증명은 변경하지 않는다. */
+  async precheckCredentials(): Promise<CredentialPrecheck> {
+    this.assertIdle();
+    this.starting = true;
+    try {
+      this.verifiedCredentials = null;
+      return await this.runCredentialPrecheck(true);
+    } finally {
+      this.starting = false;
+    }
+  }
+
+  /** 본 시험과 분리된 브라우저에서 모의 LMS 로그인만 확인한다. 모델 API 는 호출하지 않는다. */
+  private async runCredentialPrecheck(remember: boolean): Promise<CredentialPrecheck> {
+    const fail = (reason: CredentialPrecheck['reason'], detail: string): CredentialPrecheck => ({
+      ok: false,
+      reason,
+      message: `가상 계정 로그인 사전 검증 실패: ${detail}. 모델을 호출하지 않고 중단합니다. ${REREGISTER_GUIDE}`,
+    });
+    let creds: LmsCredentials | null;
+    try {
+      creds = await this.credentials.load();
+    } catch {
+      return fail('missing', '저장된 가상 계정을 읽지 못했습니다');
+    }
+    if (!creds) return fail('missing', '저장된 모의 LMS 가상 계정이 없습니다');
+    if (creds.userId !== 'EMP-0001') return fail('credentials', '로그인 실패: 자격증명 오류 (저장된 계정이 모의 LMS 기준 계정 EMP-0001 과 다릅니다)');
+    if (!this.lms) return fail('error', '모의 LMS 가 준비되지 않았습니다');
+
+    const origin = new URL(this.lms.origin);
+    if (origin.protocol !== 'http:' || origin.hostname !== '127.0.0.1') return fail('error', '모의 LMS 가 루프백에서 실행되지 않았습니다');
+
+    const check = new BrowserEngine({
+      allowedOrigin: this.lms.origin,
+      downloadDir: join(this.userData, 'agent', 'downloads'),
+      headless: true,
+      actionTimeoutMs: this.limits.toolTimeoutMs,
+    });
+    this.precheckEngine = check;
+    let result: CredentialPrecheck;
+    try {
+      await check.launch();
+      if (this.stopped) throw new Error('앱이 종료되었습니다');
+      await check.navigate('/login');
+      // 이 허가는 사전 검증 전용 브라우저에만 적용된다. 본 시험의 로그인 승인은 별도로 받는다.
+      check.grantStateChange(loginApprovalFingerprint(check.currentUrl()));
+      const login = await check.loginWith(creds);
+      if (!login.ok) {
+        result = fail(login.reason, loginFailureMessage(login));
+      } else {
+        await check.navigate('/logout');
+        result = { ok: true, reason: 'ok', message: '가상 계정 로그인 사전 검증 성공 (별도 브라우저 세션, 모델 호출 없음)' };
+      }
+    } catch (e) {
+      const message = e instanceof Error ? e.message : '';
+      if (/시간 초과/.test(message)) result = fail('timeout', '로그인 시간 초과');
+      else if (e instanceof BrowserEngineError) result = fail('error', e.message);
+      else result = fail('error', '사전 검증 브라우저를 실행하거나 완료하지 못했습니다');
+    } finally {
+      await check.close().catch(() => undefined);
+      this.precheckEngine = null;
+    }
+    if (this.stopped) return fail('error', '앱이 종료되었습니다');
+    if (result.ok) {
+      const current = await this.credentials.load().catch(() => null);
+      if (!current || credentialFingerprint(current) !== credentialFingerprint(creds)) {
+        return fail('credentials', '사전 검증 중 저장된 가상 계정이 변경되었습니다');
+      }
+      if (remember) this.verifiedCredentials = { fingerprint: credentialFingerprint(creds), at: Date.now() };
+    }
+    return result;
+  }
+
+  /** 실제 모델 클라이언트를 만들기 전에 호출한다. */
+  private async requireCredentialPrecheck(): Promise<void> {
+    const previous = this.verifiedCredentials;
+    this.verifiedCredentials = null;
+    if (previous && Date.now() - previous.at < 60_000) {
+      const current = await this.credentials.load().catch(() => null);
+      if (current && credentialFingerprint(current) === previous.fingerprint) return;
+    }
+    const result = await this.runCredentialPrecheck(false);
+    if (!result.ok) throw new Error(result.message);
   }
 
   async setLimits(raw: Partial<AgentLimits>): Promise<AgentLimits> {
@@ -163,7 +265,9 @@ export class AgentRuntime {
       if (!this.live?.allowed()) throw new Error(LIVE_REASON);
       if (typeof request !== 'string') throw new Error('요청은 문자열이어야 합니다');
       const parsed = parseGoal(goal);
-      if (!(await this.credentials.saved())) throw new Error('가상 계정 자격증명을 먼저 저장하세요');
+      await this.requireCredentialPrecheck();
+      if (this.stopped) throw new Error('앱이 종료되어 실제 모델을 실행하지 않습니다');
+      if (!this.live.allowed()) throw new Error(LIVE_REASON);
       const agent = this.attach(this.live.client(), this.live.model);
       await agent.start(request, parsed);
     } finally {
@@ -187,6 +291,8 @@ export class AgentRuntime {
         const scenario = SCENARIOS[t.scenarioId as ScenarioId];
         agent = this.attach(new ScriptedModelClient(scenario.steps), 'scripted-mock');
       } else if (this.live?.allowed()) {
+        await this.requireCredentialPrecheck();
+        if (this.stopped || !this.live.allowed()) throw new Error(LIVE_REASON);
         agent = this.attach(this.live.client(), this.live.model);
       } else {
         throw new Error('실제 모델 작업은 비용 승인 후에만 복구 재개할 수 있습니다');

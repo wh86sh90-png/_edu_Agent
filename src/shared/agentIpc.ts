@@ -17,6 +17,7 @@ export interface AgentTaskView {
 export const AGENT_IPC = {
   env: 'agent:env',
   saveCredentials: 'agent:save-credentials',
+  precheckCredentials: 'agent:precheck-credentials',
   startMock: 'agent:start-mock',
   startLive: 'agent:start-live',
   resumeRecovered: 'agent:resume-recovered',
@@ -29,6 +30,12 @@ export const AGENT_IPC = {
   status: 'agent:status',
   setLimits: 'agent:set-limits',
 } as const;
+
+export interface CredentialPrecheck {
+  ok: boolean;
+  reason: 'ok' | 'missing' | 'credentials' | 'navigation' | 'session' | 'timeout' | 'error';
+  message: string;
+}
 
 export interface AgentEnv {
   lmsOrigin: string;

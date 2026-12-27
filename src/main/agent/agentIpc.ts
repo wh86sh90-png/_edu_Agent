@@ -22,6 +22,10 @@ export function registerAgentIpc(runtime: AgentRuntime, isAllowedSender: (e: Ipc
     guard(e);
     return wrap(() => runtime.saveCredentials(userId, password));
   });
+  ipcMain.handle(AGENT_IPC.precheckCredentials, (e) => {
+    guard(e);
+    return wrap(() => runtime.precheckCredentials());
+  });
   ipcMain.handle(AGENT_IPC.startMock, (e, id: unknown) => {
     guard(e);
     return wrap(() => runtime.startMock(id));
