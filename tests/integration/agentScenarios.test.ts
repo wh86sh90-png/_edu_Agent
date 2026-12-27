@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { afterEach, describe, expect, it } from 'vitest';
 import { SCENARIOS } from '../../src/main/agent/scenarios';
+import { loginApprovalFingerprint } from '../../src/main/browser/policy';
 import { buildTools } from '../../src/main/agent/tools';
 import { autoDecide, openHarness, waitDone, waitFor, type Harness } from '../helpers/agentHarness';
 
@@ -141,7 +142,7 @@ describe('에이전트 통합 (MOCK, 실제 API 호출 없음)', () => {
     h = await openHarness([]);
     await h.engine.launch();
     await h.engine.navigate('/login');
-    h.engine.grantStateChange(`${h.engine.currentUrl()}|login`);
+    h.engine.grantStateChange(loginApprovalFingerprint(h.engine.currentUrl()));
     expect((await h.engine.loginWith({ userId: 'EMP-0001', password: 'mock-lms-pass-0001' })).ok).toBe(true);
     await h.engine.navigate('/courses/C-101');
     const button = (await h.engine.snapshot()).elements.find((e) => e.role === 'button' && e.name.includes('수강 신청'));
@@ -166,6 +167,42 @@ describe('에이전트 통합 (MOCK, 실제 API 호출 없음)', () => {
     expect((await h.sc.state()).enrollments.some((e) => e.courseId === 'C-101')).toBe(false);
     const events = await h.history.events(h.agent.status().task!.id);
     expect(events.some((e) => e.summary.includes('무효'))).toBe(true);
+  });
+
+  it('같은 로그인 화면에서 쿼리만 바뀌면 로그인 승인을 유지한다', async () => {
+    h = await openHarness([
+      { calls: [{ name: 'browser_launch', arguments: {} }] },
+      { calls: [{ name: 'navigate', arguments: { path: '/courses' } }] },
+      { calls: [{ name: 'lms_login', arguments: {} }] },
+      { text: '로그인 확인' },
+    ]);
+    await h.agent.start('로그인', { kind: 'none' });
+    await waitFor(() => h!.agent.status().pendingApproval?.subject.action === '로그인');
+    expect(h.engine.currentUrl()).toMatch(/\/login\?expired=1$/);
+    await h.engine.navigate('/login');
+    expect(h.engine.currentUrl()).toMatch(/\/login$/);
+    h.agent.decide(h.agent.status().pendingApproval!.id, true);
+    expect(await waitDone(h)).toBe('SUCCEEDED');
+    const events = await h.history.events(h.agent.status().task!.id);
+    expect(events.some((e) => e.summary.includes('무효'))).toBe(false);
+    expect(events.some((e) => e.summary === '로그인 성공')).toBe(true);
+  });
+
+  it('로그인 승인 뒤 로그인 화면을 벗어나면 승인을 무효화하고 로그인하지 않는다', async () => {
+    h = await openHarness([
+      { calls: [{ name: 'browser_launch', arguments: {} }] },
+      { calls: [{ name: 'navigate', arguments: { path: '/login' } }] },
+      { calls: [{ name: 'lms_login', arguments: {} }] },
+      { text: '로그인하지 못함' },
+    ]);
+    await h.agent.start('로그인', { kind: 'none' });
+    await waitFor(() => h!.agent.status().pendingApproval?.subject.action === '로그인');
+    await h.engine.navigate('/health');
+    h.agent.decide(h.agent.status().pendingApproval!.id, true);
+    expect(await waitDone(h)).toBe('SUCCEEDED');
+    const events = await h.history.events(h.agent.status().task!.id);
+    expect(events.some((e) => e.summary.includes('무효'))).toBe(true);
+    expect(events.some((e) => e.summary === '로그인 성공')).toBe(false);
   });
 
   it('직접 URL 이동과 등록되지 않은 도구로는 신청을 우회할 수 없다', async () => {
@@ -251,7 +288,7 @@ describe('에이전트 통합 (MOCK, 실제 API 호출 없음)', () => {
     h = await openHarness([]);
     await h.engine.launch();
     await h.engine.navigate('/login');
-    h.engine.grantStateChange(`${h.engine.currentUrl()}|login`);
+    h.engine.grantStateChange(loginApprovalFingerprint(h.engine.currentUrl()));
     expect((await h.engine.loginWith({ userId: 'EMP-0001', password: 'mock-lms-pass-0001' })).ok).toBe(true);
     await h.engine.navigate('/courses/C-101');
     const button = (await h.engine.snapshot()).elements.find((e) => e.role === 'button' && e.name.includes('수강 신청'));

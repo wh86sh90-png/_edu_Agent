@@ -66,3 +66,15 @@ export function isSensitivePath(url: string): boolean {
     return true;
   }
 }
+
+/**
+ * 로그인 승인 지문. 같은 로그인 화면이면 쿼리(`expired=1` 등)가 달라도 대상은 같다.
+ * 경로가 로그인 화면을 벗어나면 지문이 달라져 기존 승인을 무효화한다.
+ */
+export function loginApprovalFingerprint(url: string): string {
+  try {
+    return `${new URL(url).pathname}|login`;
+  } catch {
+    return '|login';
+  }
+}

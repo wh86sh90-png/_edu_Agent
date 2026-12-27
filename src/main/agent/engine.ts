@@ -1,8 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { ApiToolCall, ApiTurn, ModelClient } from '../api/types';
 import type { BrowserEngine } from '../browser/engine';
+import { loginApprovalFingerprint } from '../browser/policy';
 import { BrowserEngineError } from '../browser/types';
 import type { LmsCredentialStore } from './credentials';
+import { compactTurnsForModel } from './context';
 import { HistoryStore, type TaskGoal, type TaskRecord, type TaskStatus } from './history';
 import { validateArgs } from './schema';
 import { buildTools, type ApprovalSubject, type ToolContext, type ToolDef } from './tools';
@@ -346,6 +348,12 @@ export class AgentEngine {
           return;
         }
         const timer = setTimeout(() => this.tripTimeout(), remain);
+        const beforeTurns = turns.length;
+        const packed = compactTurnsForModel(turns, this.toolSchemas());
+        turns.splice(0, turns.length, ...packed.turns);
+        if (packed.compacted && (packed.turns.length < beforeTurns || packed.estimate > 7000)) {
+          await this.d.history.event({ taskId: task.id, type: 'note', summary: `이전 화면과 도구 결과를 줄였습니다. 입력 추정 ${packed.estimate}` });
+        }
         try {
           for await (const ev of this.d.client.stream({ model: this.d.model, turns, tools: this.toolSchemas(), maxOutputTokens: 800, signal: this.abort.signal })) {
             if (this.abort.signal.aborted) break;
@@ -608,7 +616,7 @@ export class AgentEngine {
         const c = await this.d.credentials.load();
         if (!c) return { ok: false, evidence: '저장된 자격증명이 없어 확인할 수 없습니다' };
         // 판정용 재로그인은 모델 요청이 아니라 앱이 수행한다. 사용자가 로그인을 거부한 뒤에는 하지 않는다.
-        this.d.engine.grantStateChange(`${this.d.engine.currentUrl()}|login`);
+        this.d.engine.grantStateChange(loginApprovalFingerprint(this.d.engine.currentUrl()));
         const r = await this.d.engine.loginWith(c);
         if (!r.ok) return { ok: false, evidence: 'LMS 로그인에 실패해 확인할 수 없습니다' };
         await this.d.engine.navigate('/my');

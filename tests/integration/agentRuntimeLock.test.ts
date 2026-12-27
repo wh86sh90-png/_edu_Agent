@@ -60,4 +60,14 @@ describe('에이전트 런타임 시작 잠금 (MOCK, 실제 API 호출 없음)'
     expect(String((rejected[0] as PromiseRejectedResult).reason)).toMatch(/이미 실행/);
     expect((await rt.status()).busy).toBe(true);
   });
+
+  it('M1 화면용 세션 사용량은 호출 80회와 비용 $0.20 상한을 유지한다', async () => {
+    const rt = await openRuntime();
+    const usage = (await rt.status()).apiUsage;
+    expect(usage.maxRequests).toBe(80);
+    expect(usage.maxCostUsd).toBe(0.2);
+    expect(usage.requests).toBe(0);
+    expect(usage.inputTokens).toBe(0);
+    expect(usage.outputTokens).toBe(0);
+  });
 });

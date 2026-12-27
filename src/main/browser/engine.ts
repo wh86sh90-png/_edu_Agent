@@ -1,7 +1,7 @@
 import { mkdir, readFile, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { chromium, type Browser, type BrowserContext, type Download, type Locator, type Page } from 'playwright-core';
-import { decideRequest, isSensitivePath, isStateChangingClick, resolveNavigation } from './policy';
+import { decideRequest, isSensitivePath, isStateChangingClick, loginApprovalFingerprint, resolveNavigation } from './policy';
 import { BrowserEngineError, type DownloadRecord, type EngineState, type PageSnapshot, type SnapshotElement } from './types';
 
 /**
@@ -512,7 +512,7 @@ export class BrowserEngine {
     const page = this.requireAgent();
     try {
       if (!/\/login$/.test(new URL(page.url()).pathname)) throw new BrowserEngineError('invalid_argument', '로그인 화면이 아닙니다');
-      this.consumeGrant(`${this.currentUrl()}|login`);
+      this.consumeGrant(loginApprovalFingerprint(this.currentUrl()));
       const user = page.locator('input[name=user]');
       const pass = page.locator('input[type=password]');
       await user.fill(creds.userId);

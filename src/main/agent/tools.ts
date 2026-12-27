@@ -1,5 +1,5 @@
 import type { BrowserEngine } from '../browser/engine';
-import { isStateChangingClick } from '../browser/policy';
+import { isStateChangingClick, loginApprovalFingerprint } from '../browser/policy';
 import type { SnapshotElement } from '../browser/types';
 import type { ObjectSchema } from './schema';
 
@@ -182,7 +182,7 @@ export function buildTools(): ToolDef[] {
       name: 'lms_login',
       description: '저장된 가상 계정으로 모의 LMS 에 로그인한다. 아이디와 비밀번호는 앱이 입력하며 모델은 값을 볼 수 없다. 로그인 화면에서만 동작하며 사용자 승인이 필요하다.',
       parameters: obj({}),
-      assess: async (_a, ctx) => ({ risk: 'high', subject: { target: '모의 LMS 가상 계정', action: '로그인', fingerprint: `${ctx.engine.currentUrl()}|login` } }),
+      assess: async (_a, ctx) => ({ risk: 'high', subject: { target: '모의 LMS 가상 계정', action: '로그인', fingerprint: loginApprovalFingerprint(ctx.engine.currentUrl()) } }),
       run: async (_a, ctx) => {
         const r = await ctx.login();
         return { result: { ok: r.ok }, summary: `로그인 ${r.ok ? '성공' : '실패'}` };

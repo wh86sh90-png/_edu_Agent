@@ -39,6 +39,16 @@ export interface AgentEnv {
   scenarios: Array<{ id: string; title: string }>;
 }
 
+export interface AgentApiUsageView {
+  requests: number;
+  maxRequests: number;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
+  maxCostUsd: number;
+  readable: boolean;
+}
+
 export interface AgentStatusView {
   task: AgentTaskView | null;
   pendingApproval: { id: string; tool: string; subject: { target: string; action: string }; requestedAt: string } | null;
@@ -47,4 +57,5 @@ export interface AgentStatusView {
   events: Array<{ at: string; type: string; summary: string }>;
   recovering: AgentTaskView[];
   busy: boolean;
+  apiUsage: AgentApiUsageView;
 }

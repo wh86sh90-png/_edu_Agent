@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BrowserEngine } from '../../src/main/browser/engine';
-import { decideRequest, resolveNavigation } from '../../src/main/browser/policy';
+import { decideRequest, loginApprovalFingerprint, resolveNavigation } from '../../src/main/browser/policy';
 import { MockLms, ScenarioClient, newScenarioToken } from '../../src/mock-lms/server';
 
 let dir: string;
@@ -28,7 +28,7 @@ afterEach(async () => {
 
 async function login(): Promise<void> {
   await engine.navigate('/login');
-  engine.grantStateChange(`${engine.currentUrl()}|login`);
+  engine.grantStateChange(loginApprovalFingerprint(engine.currentUrl()));
   const r = await engine.loginWith({ userId: 'EMP-0001', password: 'mock-lms-pass-0001' });
   expect(r.ok).toBe(true);
 }
@@ -80,7 +80,7 @@ describe('Browser Engine', () => {
 
   it('BR-6 비밀번호는 스냅샷·캡처에 나오지 않고 로그인 화면은 캡처하지 않는다', async () => {
     await engine.navigate('/login');
-    engine.grantStateChange(`${engine.currentUrl()}|login`);
+    engine.grantStateChange(loginApprovalFingerprint(engine.currentUrl()));
     await engine.loginWith({ userId: 'EMP-0001', password: 'mock-lms-pass-0001' });
     await engine.navigate('/login');
     const pagePass = 'mock-lms-pass-0001';
