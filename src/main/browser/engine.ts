@@ -508,7 +508,7 @@ export class BrowserEngine {
    * 로그인 전용: 앱이 보관한 가상 자격증명을 직접 입력한다. 값은 호출자에게 돌려주지 않는다.
    * 일반 fill 도구와 달리 비밀번호 입력란에 쓸 수 있는 유일한 경로다.
    */
-  async loginWith(creds: { userId: string; password: string }): Promise<{ ok: boolean }> {
+  async loginWith(creds: { userId: string; password: string }): Promise<{ ok: boolean; reason: 'ok' | 'credentials' }> {
     const page = this.requireAgent();
     try {
       if (!/\/login$/.test(new URL(page.url()).pathname)) throw new BrowserEngineError('invalid_argument', '로그인 화면이 아닙니다');
@@ -522,13 +522,30 @@ export class BrowserEngine {
       const ok = !/\/login/.test(new URL(page.url()).pathname);
       this.refs.clear();
       this.generation += 1;
-      return { ok };
+      return ok ? { ok: true, reason: 'ok' } : { ok: false, reason: 'credentials' };
     } catch (e) {
-      if (e instanceof BrowserEngineError) throw e;
-      throw this.wrap(e);
+      if (e instanceof BrowserEngineError) {
+        if (e.code === 'timeout') throw new BrowserEngineError('timeout', '로그인 시간 초과');
+        throw e;
+      }
+      const wrapped = this.wrap(e);
+      if (wrapped.code === 'timeout') throw new BrowserEngineError('timeout', '로그인 시간 초과');
+      throw wrapped;
     } finally {
-      // 실패 시 입력란에 남은 값을 지운다.
-      await page.locator('input[type=password]').fill('').catch(() => undefined);
+      await this.clearPasswordIfPresent(page);
     }
+  }
+
+  /** 로그인 화면의 비밀번호 입력란이 남아 있을 때만 값을 지운다. 없는 입력란을 기다리지 않는다. */
+  private async clearPasswordIfPresent(page: Page): Promise<void> {
+    const pass = page.locator('input[type=password]');
+    if ((await pass.count()) === 0) return;
+    await pass.first().fill('', { timeout: 1_000 }).catch(() => undefined);
+  }
+
+  /** 세션이 있는지만 확인한다. 로그인하거나 신청 여부를 판정하지 않는다. */
+  async hasSession(): Promise<boolean> {
+    await this.navigate('/my');
+    return !/\/login/.test(new URL(this.currentUrl()).pathname);
   }
 }

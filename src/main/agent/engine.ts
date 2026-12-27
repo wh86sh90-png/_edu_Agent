@@ -539,6 +539,16 @@ export class AgentEngine {
       const msg = e instanceof Error ? e.message : '도구 실행 실패';
       // 도구 대기가 남은 작업 시간으로 잘렸으면, 작업 타이머보다 먼저 끝나도 상한 도달로 본다.
       if (msg === '도구 실행 시간 초과' && taskBoundWait) this.tripTimeout();
+      // 로그인 실패는 수강 신청 판정과 분리한다. 시간 초과와 자격증명 오류도 서로 다른 문구로 남긴다.
+      if (call.name === 'lms_login') {
+        const loggedIn = await this.d.engine.hasSession().catch(() => false);
+        if (loggedIn) {
+          await this.d.history.event({ taskId: task.id, type: 'verify', summary: '로그인 성공. 도구 응답은 제한 시간 안에 끝나지 않았습니다' });
+          return { ok: true, body: { ok: true, reason: 'ok', note: '로그인 성공. 도구 응답은 제한 시간 안에 끝나지 않았습니다' } };
+        }
+        const loginMsg = /시간 초과/.test(msg) ? '로그인 시간 초과' : /자격증명/.test(msg) ? '로그인 실패: 자격증명 오류' : `로그인 실패: ${msg}`;
+        return fail(loginMsg);
+      }
       // 상태 변경 작업의 응답을 받지 못했으면 LMS 를 다시 읽어 이미 처리되었는지 확인한다(멱등).
       if (assessment.risk === 'high') {
         const verdict = await this.verifyGoal(task.goal).catch(() => null);
@@ -609,34 +619,44 @@ export class AgentEngine {
     const userControl = this.d.engine.getState() === 'user';
     if (userControl) this.d.engine.releaseToAgent();
     try {
-      // 세션이 없으면 저장된 가상 계정으로 다시 로그인한다(앱이 수행).
+      // 세션이 없으면 저장된 가상 계정으로 다시 로그인한다(앱이 수행). 로그인 결과와 업무 목표 판정은 분리한다.
       await this.d.engine.navigate('/my');
       if (/\/login/.test(this.d.engine.currentUrl())) {
-        if (this.loginRejected) return { ok: false, evidence: '로그인 승인이 거부되어 자동으로 다시 로그인하지 않았습니다' };
+        if (this.loginRejected) return { ok: false, evidence: '로그인 실패: 로그인 승인이 거부되어 자동으로 다시 로그인하지 않았습니다' };
         const c = await this.d.credentials.load();
-        if (!c) return { ok: false, evidence: '저장된 자격증명이 없어 확인할 수 없습니다' };
+        if (!c) return { ok: false, evidence: '로그인 실패: 저장된 자격증명이 없어 확인할 수 없습니다' };
         // 판정용 재로그인은 모델 요청이 아니라 앱이 수행한다. 사용자가 로그인을 거부한 뒤에는 하지 않는다.
         this.d.engine.grantStateChange(loginApprovalFingerprint(this.d.engine.currentUrl()));
-        const r = await this.d.engine.loginWith(c);
-        if (!r.ok) return { ok: false, evidence: 'LMS 로그인에 실패해 확인할 수 없습니다' };
+        try {
+          const r = await this.d.engine.loginWith(c);
+          if (!r.ok) return { ok: false, evidence: '로그인 실패: 자격증명 오류' };
+        } catch (e) {
+          const message = e instanceof Error ? e.message : '로그인 실패';
+          return { ok: false, evidence: /시간 초과/.test(message) ? '로그인 시간 초과' : `로그인 실패: ${message}` };
+        }
         await this.d.engine.navigate('/my');
       }
       const rows = await this.d.engine.readClassroom();
       if (goal.kind === 'enroll') {
         const row = rows.find((r) => r.courseId === goal.courseId);
         const ok = Boolean(row);
-        return { ok, evidence: ok ? `나의 강의실에서 과정 ${goal.courseId} (${row?.title ?? goal.courseTitle}) 신청 내역 확인` : `나의 강의실에 과정 ${goal.courseId} 신청 내역 없음` };
+        return {
+          ok,
+          evidence: ok
+            ? `로그인 성공. 나의 강의실에서 과정 ${goal.courseId} (${row?.title ?? goal.courseTitle}) 신청 내역 확인`
+            : `로그인 성공. 나의 강의실에 과정 ${goal.courseId} 신청 내역 없음`,
+        };
       }
       if (goal.kind === 'progress') {
         const row = rows.find((r) => r.courseId === goal.courseId);
         return row && row.progress >= 0
-          ? { ok: true, evidence: `과정 ${goal.courseId} 공식 진도율 ${row.progress}% (LMS 조회)` }
-          : { ok: false, evidence: `과정 ${goal.courseId} 진도율을 찾지 못했습니다` };
+          ? { ok: true, evidence: `로그인 성공. 과정 ${goal.courseId} 공식 진도율 ${row.progress}% (LMS 조회)` }
+          : { ok: false, evidence: `로그인 성공. 과정 ${goal.courseId} 진도율을 찾지 못했습니다` };
       }
       const rec = this.lastDownloads.find((d) => d.isPdf && d.courseId === goal.courseId);
       return rec
-        ? { ok: true, evidence: `과정 ${goal.courseId} 이수증 PDF 확인: ${rec.fileName} (${rec.bytes}바이트). 내용 OCR 은 하지 않았습니다` }
-        : { ok: false, evidence: `과정 ${goal.courseId} 에 대응하는 PDF 다운로드 기록이 없습니다` };
+        ? { ok: true, evidence: `로그인 성공. 과정 ${goal.courseId} 이수증 PDF 확인: ${rec.fileName} (${rec.bytes}바이트). 내용 OCR 은 하지 않았습니다` }
+        : { ok: false, evidence: `로그인 성공. 과정 ${goal.courseId} 에 대응하는 PDF 다운로드 기록이 없습니다` };
     } finally {
       if (userControl) this.d.engine.takeOver();
       if (wasClosed) await this.d.engine.close().catch(() => undefined);
