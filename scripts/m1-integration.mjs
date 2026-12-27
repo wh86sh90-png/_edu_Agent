@@ -59,6 +59,7 @@ if (!earlyError && process.platform === 'linux' && !process.env.M1_INTEGRATION_S
 const ROOT = join(dirname(new URL(import.meta.url).pathname), '..');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let activeApp = null;
+const ownedElectronPids = new Set();
 
 function realUserDataDir() {
   if (process.platform === 'darwin') return join(homedir(), 'Library', 'Application Support', 'ai-provider-test-lab');
@@ -155,43 +156,31 @@ async function waitForPage(port) {
   throw new Error('Electron 화면을 찾지 못했습니다. Test Lab 이 이미 실행 중이면 종료한 뒤 다시 시도하세요.');
 }
 
-function electronPidsForDir(dir) {
-  const pids = new Set();
-  const lock = join(dir, 'SingletonLock');
-  if (existsSync(lock)) {
-    try {
-      const pid = lockPidFromTarget(readlinkSync(lock));
-      if (pid && processAlive(pid)) pids.add(pid);
-    } catch {
-      /* 잠금 대상을 읽지 못함 */
-    }
-  }
-  const listed = spawnSync('ps', ['-ax', '-o', 'pid=,command='], { encoding: 'utf8' });
-  const needle = `--user-data-dir=${dir}`;
+function descendantPids(rootPid) {
+  const listed = spawnSync('ps', ['-ax', '-o', 'pid=,ppid='], { encoding: 'utf8' });
+  const children = new Map();
   for (const line of (listed.stdout ?? '').split('\n')) {
-    if (!line.includes(needle) || line.includes('m1-integration.mjs')) continue;
-    const pid = Number(line.trim().split(/\s+/)[0]);
-    if (pid && processAlive(pid)) pids.add(pid);
+    const parts = line.trim().split(/\s+/);
+    const pid = Number(parts[0]);
+    const ppid = Number(parts[1]);
+    if (!pid || !ppid) continue;
+    const list = children.get(ppid) ?? [];
+    list.push(pid);
+    children.set(ppid, list);
   }
-  return [...pids];
-}
-
-function childHasExited(child) {
-  if (!child) return true;
-  if (child.exitCode !== null || child.signalCode !== null) return true;
-  return !child.pid || !processAlive(child.pid);
-}
-
-async function waitForElectronExit(child, dir, timeoutMs) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (childHasExited(child) && electronPidsForDir(dir).length === 0) return true;
-    await sleep(100);
+  const found = [];
+  const stack = [...(children.get(rootPid) ?? [])];
+  while (stack.length) {
+    const pid = stack.pop();
+    if (!pid || found.includes(pid)) continue;
+    found.push(pid);
+    stack.push(...(children.get(pid) ?? []));
   }
-  return childHasExited(child) && electronPidsForDir(dir).length === 0;
+  return found;
 }
 
-function killPid(pid, signal) {
+function killOwnedPid(pid, signal) {
+  if (!pid || !ownedElectronPids.has(pid)) return;
   try {
     process.kill(pid, signal);
   } catch {
@@ -199,20 +188,51 @@ function killPid(pid, signal) {
   }
 }
 
-async function stopElectron(child, dir) {
-  if (child && !childHasExited(child)) killPid(child.pid, 'SIGTERM');
-  if (await waitForElectronExit(child, dir, 5_000)) return;
-  if (child?.pid && !childHasExited(child)) killPid(child.pid, 'SIGKILL');
-  for (const pid of electronPidsForDir(dir)) killPid(pid, 'SIGKILL');
-  if (!(await waitForElectronExit(child, dir, 3_000))) {
-    throw new Error('Electron 종료를 확인하지 못했습니다');
-  }
+function ownedTree(child) {
+  if (!child?.pid || !ownedElectronPids.has(child.pid)) return [];
+  const tree = [child.pid, ...descendantPids(child.pid)];
+  for (const pid of tree) ownedElectronPids.add(pid);
+  return tree;
 }
 
-async function confirmElectronExited(dir) {
+function treeAlive(pids) {
+  return pids.some((pid) => processAlive(pid));
+}
+
+async function waitForTreeExit(pids, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!treeAlive(pids)) return true;
+    await sleep(100);
+  }
+  return !treeAlive(pids);
+}
+
+async function stopElectron(child) {
+  const tree = ownedTree(child);
+  if (tree.length === 0) return;
+  for (const pid of tree) {
+    if (processAlive(pid)) killOwnedPid(pid, 'SIGTERM');
+  }
+  if (await waitForTreeExit(tree, 5_000)) {
+    for (const pid of tree) ownedElectronPids.delete(pid);
+    return;
+  }
+  for (const pid of tree) {
+    if (processAlive(pid)) killOwnedPid(pid, 'SIGKILL');
+  }
+  if (!(await waitForTreeExit(tree, 3_000))) {
+    throw new Error('Electron 종료를 확인하지 못했습니다');
+  }
+  for (const pid of tree) ownedElectronPids.delete(pid);
+}
+
+async function confirmElectronExited() {
   if (activeApp) await closeApp(activeApp);
-  if (electronPidsForDir(dir).length > 0) await stopElectron(null, dir);
-  if (electronPidsForDir(dir).length > 0) throw new Error('Electron 종료를 확인하지 못했습니다');
+  for (const pid of [...ownedElectronPids]) {
+    if (processAlive(pid)) throw new Error('Electron 종료를 확인하지 못했습니다');
+    ownedElectronPids.delete(pid);
+  }
   return true;
 }
 
@@ -222,6 +242,7 @@ async function launchApp(dir, forceClosed = false) {
   const launchArgs = ['.', `--user-data-dir=${dir}`, `--remote-debugging-port=${port}`];
   if (process.platform !== 'darwin') launchArgs.splice(1, 0, '--no-sandbox', '--password-store=gnome-libsecret');
   const child = spawn(electronPath, launchArgs, { cwd: ROOT, stdio: 'ignore', env: childEnv(forceClosed) });
+  if (child.pid) ownedElectronPids.add(child.pid);
   const app = { child, browser: null, page: null, dir };
   activeApp = app;
   let exited = false;
@@ -272,7 +293,7 @@ async function closeApp(app) {
   } catch {
     /* 연결 종료 */
   }
-  await stopElectron(app.child, app.dir);
+  await stopElectron(app.child);
   if (activeApp === app) activeApp = null;
 }
 
@@ -430,14 +451,15 @@ async function runScenario(dir, scenarioId) {
 }
 
 async function assertGatesClosed(dir) {
-  await confirmElectronExited(dir);
+  await confirmElectronExited();
+  assertAppDataFree(dir);
   const app = await launchApp(dir, true);
   try {
     const snap = await statusOf(app.page);
     return assertBothGatesClosed(snap);
   } finally {
     await closeApp(app);
-    await confirmElectronExited(dir);
+    await confirmElectronExited();
   }
 }
 
@@ -501,14 +523,14 @@ async function main() {
   const dir = userDataDir();
   const built = existsSync(join(ROOT, 'out', 'main', 'index.js'));
   try {
+    mkdirSync(dir, { recursive: true });
+    assertAppDataFree(dir);
     if (!built) throw new Error('먼저 npm run build 를 실행하세요');
     assertLiveAllowed({ live: args.live, platform: process.platform, env: process.env });
     if (mode === 'live' && (process.env.AI_LAB_ALLOW_API !== LIVE_API_GATE || process.env.AI_LAB_ALLOW_M1_LIVE !== LIVE_M1_GATE)) {
       throw new Error('LIVE 게이트가 없습니다');
     }
     if (earlyError) throw new Error(earlyError);
-    mkdirSync(dir, { recursive: true });
-    assertAppDataFree(dir);
     if (mode === 'live') report.budgetBefore = assertLiveBudgetPresent(readBudgetRaw(dir));
     else report.budgetBefore = readBudget(dir);
     assertBudgetWithinCap(report.budgetBefore);
@@ -534,7 +556,7 @@ async function main() {
     report.liveModelGateClosed = closed.liveModelGateClosed;
     report.apiGateClosed = closed.apiGateClosed;
     report.gatesClosed = report.liveModelGateClosed && report.apiGateClosed;
-    report.electronExited = await confirmElectronExited(dir);
+    report.electronExited = await confirmElectronExited();
     report.ok = report.scenarios.every((s) => s.ok) && report.gatesClosed && report.electronExited;
   } catch (e) {
     report.error = e instanceof Error ? e.message : String(e);
@@ -545,8 +567,7 @@ async function main() {
     }
     report.businessResult = report.scenarios.length === 0 ? '실패' : report.scenarios.every((s) => s.ok) ? '성공' : '실패';
     try {
-      if (existsSync(dir) || activeApp) report.electronExited = await confirmElectronExited(dir);
-      else report.electronExited = true;
+      report.electronExited = await confirmElectronExited();
     } catch (exitErr) {
       report.electronExited = false;
       const exitMsg = exitErr instanceof Error ? exitErr.message : String(exitErr);
@@ -555,17 +576,18 @@ async function main() {
     if (built && report.electronExited) {
       try {
         mkdirSync(dir, { recursive: true });
+        assertAppDataFree(dir);
         const closed = await assertGatesClosed(dir);
         report.liveModelGateClosed = closed.liveModelGateClosed;
         report.apiGateClosed = closed.apiGateClosed;
         report.gatesClosed = report.liveModelGateClosed && report.apiGateClosed;
-        report.electronExited = await confirmElectronExited(dir);
+        report.electronExited = await confirmElectronExited();
       } catch (closeErr) {
         report.gatesClosed = false;
         const closeMsg = closeErr instanceof Error ? closeErr.message : String(closeErr);
         report.error = report.error ? `${report.error} / ${closeMsg}` : closeMsg;
         try {
-          report.electronExited = await confirmElectronExited(dir);
+          report.electronExited = await confirmElectronExited();
         } catch {
           report.electronExited = false;
         }
