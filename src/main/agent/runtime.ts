@@ -9,7 +9,7 @@ import { HistoryStore, type TaskGoal, type TaskRecord } from './history';
 import { SCENARIOS, type ScenarioId } from './scenarios';
 import { ScriptedModelClient } from './scriptedModel';
 import type { SecureStore } from '../security/secureStore';
-import type { AgentEnv, AgentStatusView } from '../../shared/agentIpc';
+import type { AgentApiUsageView, AgentEnv, AgentStatusView } from '../../shared/agentIpc';
 
 const LIVE_REASON = '실제 OpenAI API 호출은 비용·요청 수 보고 후 별도 승인 전까지 사용할 수 없습니다.';
 
@@ -37,6 +37,8 @@ export interface LiveModelBinding {
   allowed: () => boolean;
   client: () => ModelClient;
   model: string;
+  /** M1 세션 누적 호출·토큰·추정 비용. 키 값은 읽지 않는다. */
+  budget?: () => Promise<AgentApiUsageView>;
 }
 
 /** 앱 조립: 모의 LMS, 브라우저, 에이전트. 시나리오 토큰과 자격증명은 렌더러에 넘기지 않는다. */
@@ -223,7 +225,19 @@ export class AgentRuntime {
       events: events.map((e) => ({ at: e.at, type: e.type, summary: e.summary })),
       recovering: this.recovering().map((t) => ({ id: t.id, request: t.request, status: t.status, ...(t.note ? { note: t.note } : {}) })),
       busy: this.busy(),
+      apiUsage: await this.apiUsage(),
     };
+  }
+
+  private async apiUsage(): Promise<AgentApiUsageView> {
+    if (!this.live?.budget) {
+      return { requests: 0, maxRequests: 80, inputTokens: 0, outputTokens: 0, costUsd: 0, maxCostUsd: 0.2, readable: true };
+    }
+    try {
+      return await this.live.budget();
+    } catch {
+      return { requests: 0, maxRequests: 80, inputTokens: 0, outputTokens: 0, costUsd: 0, maxCostUsd: 0.2, readable: false };
+    }
   }
 }
 

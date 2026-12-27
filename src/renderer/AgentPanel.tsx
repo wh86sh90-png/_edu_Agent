@@ -126,6 +126,11 @@ export function AgentPanel(): JSX.Element {
         상한: 모델 {env?.limits.maxModelCalls}회, 도구 {env?.limits.maxToolCalls}회, 작업 {env ? Math.round(env.limits.taskTimeoutMs / 1000) : '-'}초, 도구 실행{' '}
         {env ? Math.round(env.limits.toolTimeoutMs / 1000) : '-'}초
       </p>
+      <p className="api-budget">
+        누적 API 호출 {status?.apiUsage.requests ?? 0} / {status?.apiUsage.maxRequests ?? 80}회 · 실제 토큰 입력 {status?.apiUsage.inputTokens ?? 0} / 출력{' '}
+        {status?.apiUsage.outputTokens ?? 0} · 예상 비용 ${(status?.apiUsage.costUsd ?? 0).toFixed(4)} / 상한 ${(status?.apiUsage.maxCostUsd ?? 0.2).toFixed(2)}
+        {status?.apiUsage.readable === false ? ' · 사용량 기록을 읽지 못했습니다' : ''}
+      </p>
     </section>
   );
 }

@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { HistoryStore } from '../../src/main/agent/history';
 import { validateArgs } from '../../src/main/agent/schema';
 import { isStateChangingClick } from '../../src/main/agent/tools';
-import { decideRequest, resolveNavigation } from '../../src/main/browser/policy';
+import { decideRequest, loginApprovalFingerprint, resolveNavigation } from '../../src/main/browser/policy';
 import { DEFAULT_AGENT_LIMITS } from '../../src/main/agent/engine';
 
 describe('에이전트 정책', () => {
@@ -26,6 +26,11 @@ describe('에이전트 정책', () => {
     expect(decideRequest(`${origin}/scenario/state`, origin).allowed).toBe(false);
     expect(decideRequest('https://example.com/', origin).allowed).toBe(false);
     expect(() => resolveNavigation('/../my', origin)).toThrow();
+  });
+
+  it('로그인 승인 지문은 같은 로그인 경로의 쿼리 차이를 무시하고, 경로가 바뀌면 달라진다', () => {
+    expect(loginApprovalFingerprint('http://127.0.0.1:9/login?expired=1')).toBe(loginApprovalFingerprint('http://127.0.0.1:9/login'));
+    expect(loginApprovalFingerprint('http://127.0.0.1:9/login')).not.toBe(loginApprovalFingerprint('http://127.0.0.1:9/health'));
   });
 
   it('신청·시청 클릭은 상태 변경으로 판정한다', () => {

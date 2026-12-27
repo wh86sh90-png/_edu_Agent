@@ -108,6 +108,10 @@ async function main(): Promise<void> {
       });
       return new OpenAiApiClient({ fetch, budget: m1Budget, loadKey: () => apiKeys.load('openai') });
     },
+    budget: async () => {
+      const s = await m1Budget.status();
+      return { requests: s.requests, maxRequests: s.maxRequests, inputTokens: s.inputTokens, outputTokens: s.outputTokens, costUsd: s.costUsd, maxCostUsd: s.maxCostUsd, readable: s.readable };
+    },
   });
   await agentRuntime.start();
   app.on('before-quit', () => {
