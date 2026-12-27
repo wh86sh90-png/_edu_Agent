@@ -6,7 +6,9 @@ import {
   assertLiveAllowed,
   assertLiveBudgetPresent,
   assertLiveScenario,
+  assertOpenAiKeySaved,
   assertScenarioResult,
+  openaiConnection,
   assertUsageDelta,
   lockPidFromTarget,
   parseArgs,
@@ -67,6 +69,18 @@ describe('M1 통합 시험 규칙', () => {
     expect(approvalAction('D', '승인 요청: "수강 신청" 클릭(상태 변경) / 대상 개인정보 보호 교육', 'live')).toBe('reject');
     expect(approvalAction('A', '승인 요청: 로그인 / 대상 다른 계정', 'live')).toBe('reject');
     expect(approvalAction('A', '승인 요청: "수강 신청" 클릭(상태 변경) / 대상 산업안전 교육', 'live')).toBe('reject');
+  });
+
+  it('API 환경 응답에서 저장된 OpenAI 키만 확인하고 키 값은 보지 않는다', () => {
+    const saved = {
+      gateEnv: 'AI_LAB_ALLOW_API',
+      connections: [{ id: 'openai', key: { saved: true, savedAt: '2026-12-27T00:00:00.000Z' } }],
+    };
+    expect(openaiConnection(saved)?.key?.saved).toBe(true);
+    expect(assertOpenAiKeySaved(saved)).toEqual({ saved: true, savedAt: '2026-12-27T00:00:00.000Z' });
+    expect(() => assertOpenAiKeySaved({ ok: true, value: saved })).toThrow(/연결 상태/);
+    expect(() => assertOpenAiKeySaved({ connections: [{ id: 'openai', key: { saved: false } }] })).toThrow(/저장된 OpenAI API Key/);
+    expect(JSON.stringify(assertOpenAiKeySaved(saved))).not.toMatch(/sk-/);
   });
 
   it('시나리오 성공은 신청 내역과 진도율로 판정한다', () => {
