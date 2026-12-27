@@ -8,6 +8,7 @@ import { LmsCredentialStore } from './credentials';
 import { HistoryStore, type TaskGoal, type TaskRecord } from './history';
 import { SCENARIOS, type ScenarioId } from './scenarios';
 import { ScriptedModelClient } from './scriptedModel';
+import { isApiVendorAllowed } from '../live/apiGate';
 import type { SecureStore } from '../security/secureStore';
 import type { AgentApiUsageView, AgentEnv, AgentStatusView } from '../../shared/agentIpc';
 
@@ -100,6 +101,8 @@ export class AgentRuntime {
       credentialsSaved: await this.credentials.saved().catch(() => false),
       limits: { ...this.limits },
       liveModelAllowed: liveOpen,
+      m1LiveAllowed: isM1LiveAllowed(),
+      apiGateOpen: isApiVendorAllowed('openai'),
       liveModelReason: liveOpen ? '실제 모델 실행이 승인되어 있습니다. 키 값은 화면에 표시하지 않습니다.' : LIVE_REASON,
       scenarios: Object.values(SCENARIOS).map((s) => ({ id: s.id, title: s.title })),
     };

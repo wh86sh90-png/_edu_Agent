@@ -232,6 +232,13 @@ export function assertOpenAiKeySaved(apiEnv) {
   return { saved: true, savedAt: openai.key.savedAt ?? '' };
 }
 
+/** 실제 모델 게이트와 OpenAI API 게이트를 각각 닫힘으로 확인한다. */
+export function assertBothGatesClosed(snap) {
+  if (!snap || snap.m1LiveAllowed !== false) throw new Error('실제 모델 게이트가 닫히지 않았습니다');
+  if (snap.apiGateOpen !== false) throw new Error('API 게이트가 닫히지 않았습니다');
+  return { liveModelGateClosed: true, apiGateClosed: true };
+}
+
 export function assertUsageDelta(mode, before, after) {
   assertBudgetWithinCap(after);
   if (mode === 'mock' && after.requests !== before.requests) throw new Error('MOCK 실행은 M1 API 호출 수를 늘리면 안 됩니다');
