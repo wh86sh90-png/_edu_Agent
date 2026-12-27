@@ -188,15 +188,25 @@ describe('실제 모델 호출 전 가상 계정 사전 검증', () => {
     expect((internal.lms as unknown as { sessions: Map<string, unknown> }).sessions.size).toBe(0);
     expect(internal.engine.getState()).toBe('closed');
 
+    // CI 의 npm test 는 화면 없이 실행되므로 본 시험 브라우저만 헤드리스로 바꾼다.
+    internal.engine = new BrowserEngine({
+      allowedOrigin: internal.lms.origin,
+      downloadDir: join(t.rtDir, 'agent', 'downloads'),
+      headless: true,
+      actionTimeoutMs: 10_000,
+    });
     await t.rt.startLive(SCENARIOS.A.request, GOAL);
     const deadline = Date.now() + 20_000;
     let status = await t.rt.status();
     while (!status.pendingApproval && Date.now() < deadline) {
+      if (status.task && ['FAILED', 'STOPPED', 'SUCCEEDED', 'BUDGET_EXHAUSTED'].includes(status.task.status)) break;
       await new Promise((r) => setTimeout(r, 50));
       status = await t.rt.status();
     }
-    expect(status.pendingApproval?.subject).toEqual({ target: '모의 LMS 가상 계정', action: '로그인' });
+    expect(status.pendingApproval?.subject, JSON.stringify({ task: status.task, events: status.events })).toEqual({ target: '모의 LMS 가상 계정', action: '로그인' });
     expect(t.clients()).toBe(1);
+    expect((internal.lms as unknown as { sessions: Map<string, unknown> }).sessions.size).toBe(0);
+    expect(internal.engine.currentUrl()).toBe(`${internal.lms.origin}/login`);
     await expect(readFile(join(historyDir, 'history.jsonl'), 'utf8')).resolves.not.toContain(VALID.password);
   });
 
