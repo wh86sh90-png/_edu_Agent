@@ -3,11 +3,13 @@
 // 브라우저는 모델/스크립트 모델이 조작하고, 이 스크립트는 Test Lab 화면만 누른다.
 // 사용: npm run build && node scripts/m1-integration.mjs
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync, readlinkSync, readdirSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync, readlinkSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
+import { isDeepStrictEqual } from 'node:util';
 import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
 import { chromium } from 'playwright-core';
+import { assertCertificatePreserved, snapshotDownloads, verifyNewCertificate } from './m1-certificate.mjs';
 import {
   LIVE_API_GATE,
   LIVE_M1_GATE,
@@ -64,6 +66,7 @@ if (!earlyError && process.platform === 'linux' && !process.env.M1_INTEGRATION_S
 const ROOT = join(dirname(new URL(import.meta.url).pathname), '..');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let activeApp = null;
+let certificateBaseline = null;
 const ownedElectronPids = new Set();
 
 function realUserDataDir() {
@@ -414,28 +417,6 @@ async function exerciseControl(page, dir, notes, details) {
   notes.push('제어권 반환 확인');
 }
 
-function downloadFiles(dir) {
-  const path = join(dir, 'agent', 'downloads');
-  return existsSync(path) ? readdirSync(path) : [];
-}
-
-function verifyNewCertificate(dir, previous) {
-  const old = new Set(previous);
-  for (const name of downloadFiles(dir)) {
-    if (old.has(name) || !name.endsWith('-certificate-C-104.pdf')) continue;
-    try {
-      const data = readFileSync(join(dir, 'agent', 'downloads', name));
-      const text = data.toString('latin1');
-      if (text.startsWith('%PDF-') && text.includes('(Course: C-104)') && text.includes('(User: EMP-0001)') && text.includes('%%EOF')) {
-        return { fileName: name, bytes: data.length, courseId: 'C-104' };
-      }
-    } catch {
-      /* 읽을 수 없는 파일은 성공 근거로 사용하지 않는다 */
-    }
-  }
-  return null;
-}
-
 function persistedTasks(dir) {
   try {
     const tasks = readJson(join(dir, 'agent', 'tasks.json'));
@@ -467,6 +448,7 @@ async function runScenario(dir, scenarioId) {
   let started = false;
   let app = null;
   let last = null;
+  let previousDownloads = {};
   const collect = () => {
     let snapshot = null;
     if (started) {
@@ -494,6 +476,10 @@ async function runScenario(dir, scenarioId) {
   };
 
   try {
+    if (scenarioId === 'E') {
+      previousDownloads = snapshotDownloads(dir);
+      certificateBaseline = previousDownloads;
+    }
     resetLmsOnly(dir);
     const before = readJson(lmsPath(dir));
     assertInitialState(scenarioId, before);
@@ -509,7 +495,6 @@ async function runScenario(dir, scenarioId) {
         assertOpenAiKeySaved(first.apiEnv);
       }
       await ensureVirtualCredentials(app.page, first.env, details);
-      const previousDownloads = downloadFiles(dir);
       started = true;
       await startScenario(app.page, scenarioId);
       const timeoutMs = mode === 'live' ? 6 * 60_000 : 90_000;
@@ -548,7 +533,10 @@ async function runScenario(dir, scenarioId) {
       if (!controlDone) notes.push('제어권 확인을 작업 종료 전에 수행하지 못했습니다');
       const lms = readJson(lmsPath(dir));
       const pdfCourseIds = (last.status.downloads ?? []).filter((d) => d.isPdf).map((d) => d.courseId);
-      if (scenarioId === 'E') details.certificate = verifyNewCertificate(dir, previousDownloads);
+      if (scenarioId === 'E') {
+        details.certificate = verifyNewCertificate(dir, previousDownloads);
+        assertCertificatePreserved(dir, previousDownloads, details.certificate);
+      }
       const result = {
         mode,
         status: task.status,
@@ -656,7 +644,12 @@ function writeReport(rawReport, userDir) {
       lines.push(`- 모의 LMS 신청 목록: ${s.lms.enrollments.map((e) => `${e.userId} ${e.courseId}`).join(', ') || '없음'}`);
     }
     if (s.control) lines.push(`- 제어권 확인: 인수 ${s.control.taken ? '확인' : '미확인'} / 인수 중 변경 없음 ${s.control.unchanged ? '확인' : '미확인'} / 반환 ${s.control.released ? '확인' : '미확인'}`);
-    if (s.certificate) lines.push(`- 이수증 파일: ${s.certificate.fileName} / ${s.certificate.courseId} / ${s.certificate.bytes}바이트`);
+    if (s.certificate) {
+      lines.push(`- 이수증 파일: ${s.certificate.fileName} / ${s.certificate.courseId} / ${s.certificate.bytes}바이트`);
+      lines.push(`- 이수증 내용: ${s.certificate.userId} / ${s.certificate.courseId} / 이수 완료`);
+      lines.push(`- 이수증 SHA-256: ${s.certificate.sha256}`);
+      lines.push(`- 기존 다운로드 파일: ${s.certificate.previousFiles}개 / ${s.certificate.previousFilesUnchanged ? '변경 없음' : '확인 실패'}`);
+    }
     if (s.approvals?.length) lines.push(`- 승인 처리: ${s.approvals.join(' | ')}`);
     else if (s.eventLog) lines.push('- 승인 처리: 없음');
     if (s.eventLog?.length) {
@@ -727,6 +720,25 @@ async function main() {
     report.apiGateClosed = closed.apiGateClosed;
     report.gatesClosed = report.liveModelGateClosed && report.apiGateClosed;
     report.electronExited = await confirmElectronExited();
+    for (const s of report.scenarios) {
+      if (s.id === 'E' && certificateBaseline) {
+        try {
+          assertCertificatePreserved(dir, certificateBaseline, s.certificate);
+          if (!isDeepStrictEqual(readJson(lmsPath(dir)), seedLmsData())) throw new Error('시나리오 E: 종료 후 모의 LMS 데이터가 변경되었습니다.');
+        } catch (e) {
+          s.ok = false;
+          s.error = e instanceof Error ? e.message : String(e);
+          throw e;
+        }
+      }
+    }
+    if (mode === 'live' && LIVE_RUN_LIMITS[args.scenario]) {
+      report.budgetAfter = readBudget(dir);
+      assertUsageDelta(mode, report.budgetBefore, report.budgetAfter);
+      if (report.budgetAfter.requests - report.budgetBefore.requests > LIVE_RUN_LIMITS[args.scenario]) {
+        throw new Error(`시나리오 ${args.scenario}의 호출 상한(${LIVE_RUN_LIMITS[args.scenario]}회)을 넘었습니다.`);
+      }
+    }
     report.ok = report.scenarios.every((s) => s.ok) && report.gatesClosed && report.electronExited;
   } catch (e) {
     report.error = e instanceof Error ? e.message : String(e);

@@ -99,7 +99,7 @@ async function main(): Promise<void> {
   const runLimit = process.env.AI_LAB_M1_RUN_LIMIT;
   const m1Budget = new ApiBudget(
     join(userData, 'lab', 'api-budget.m1-openai.json'),
-    { maxRequests: 80, maxCatalogRequests: 0, maxCostUsd: 0.2 },
+    { maxRequests: 120, maxCatalogRequests: 0, maxCostUsd: 0.2 },
     runLimit === undefined ? null : /^\d+$/.test(runLimit) ? Number(runLimit) : 0,
   );
   const agentRuntime = new AgentRuntime(userData, lmsStore, {

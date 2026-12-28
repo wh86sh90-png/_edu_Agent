@@ -9,6 +9,8 @@ import {
   assertScenarioResult,
   assertLiveScenario,
   LIVE_RUN_LIMITS,
+  M1_MAX_COST_USD,
+  M1_MAX_REQUESTS,
   seedLmsData,
 } from '../../scripts/m1-integration-plan.mjs';
 
@@ -29,10 +31,13 @@ describe('B~E LIVE 개별 실행 준비', () => {
   });
 
   it('누적 예산이 줄어들거나 상한에 도달하면 시작하지 않는다', () => {
-    expect(() => assertRemainingLiveBudget('B', { requests: 59, costUsd: 0.006807 })).not.toThrow();
-    expect(() => assertRemainingLiveBudget('B', { requests: 0, costUsd: 0 })).toThrow(/59/);
-    expect(() => assertRemainingLiveBudget('E', { requests: 80, costUsd: 0.01 })).toThrow();
-    expect(() => assertRemainingLiveBudget('E', { requests: 60, costUsd: 0.2 })).toThrow();
+    expect(() => assertRemainingLiveBudget('E', { requests: 68, costUsd: 0.007817 })).not.toThrow();
+    expect(() => assertRemainingLiveBudget('E', { requests: 0, costUsd: 0 })).toThrow(/68/);
+    expect(() => assertRemainingLiveBudget('E', { requests: 59, costUsd: 0.006807 })).toThrow(/68/);
+    expect(() => assertRemainingLiveBudget('E', { requests: 80, costUsd: 0.01 })).not.toThrow();
+    expect(() => assertRemainingLiveBudget('E', { requests: 119, costUsd: 0.01 })).not.toThrow();
+    expect(() => assertRemainingLiveBudget('E', { requests: 120, costUsd: 0.01 })).toThrow();
+    expect(() => assertRemainingLiveBudget('E', { requests: 68, costUsd: 0.2 })).toThrow();
   });
 
   it('B~E LIVE 는 로그인만 승인하고 수강 신청은 거부한다', () => {
@@ -110,21 +115,59 @@ describe('B~E LIVE 개별 실행 준비', () => {
       const file = join(dir, 'budget.json');
       const initial = { version: 1, requests: 59, catalogRequests: 0, costMicroUsd: 6807, inputTokens: 10, outputTokens: 2, unsettled: 0, reservations: {} };
       await writeFile(file, JSON.stringify(initial));
-      const limits = { maxRequests: 80, maxCatalogRequests: 0, maxCostUsd: 0.2 };
+      const limits = { maxRequests: M1_MAX_REQUESTS, maxCatalogRequests: 0, maxCostUsd: 0.2 };
       const budget = new ApiBudget(file, limits, 2);
       await budget.reserveInference(100);
       await budget.reserveInference(100);
       await expect(budget.reserveInference(100)).rejects.toThrow(/이번 시나리오/);
       expect(JSON.parse(await readFile(file, 'utf8')).requests).toBe(61);
 
-      await writeFile(file, JSON.stringify({ ...initial, requests: 80 }));
+      await writeFile(file, JSON.stringify({ ...initial, requests: 120 }));
       const next = new ApiBudget(file, limits, LIVE_RUN_LIMITS.B);
-      await expect(next.reserveInference(100)).rejects.toThrow(/80/);
-      expect(JSON.parse(await readFile(file, 'utf8')).requests).toBe(80);
+      await expect(next.reserveInference(100)).rejects.toThrow(/120/);
+      expect(JSON.parse(await readFile(file, 'utf8')).requests).toBe(120);
 
       const invalid = new ApiBudget(file, limits, 0);
       await writeFile(file, JSON.stringify(initial));
       await expect(invalid.reserveInference(100)).rejects.toThrow();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+  it('확대된 누적 상한은 기존 사용량에서 이어지고 비용 상한과 시나리오별 상한을 유지한다', async () => {
+    expect(M1_MAX_REQUESTS).toBe(120);
+    expect(M1_MAX_COST_USD).toBe(0.2);
+    expect(LIVE_RUN_LIMITS).toEqual({ B: 12, C: 12, D: 16, E: 14 });
+    const dir = await mkdtemp(join(tmpdir(), 'm1-expanded-budget-'));
+    try {
+      const file = join(dir, 'budget.json');
+      const initial = { version: 1, requests: 68, catalogRequests: 0, costMicroUsd: 7817, inputTokens: 100, outputTokens: 10, unsettled: 0, reservations: {} };
+      await writeFile(file, JSON.stringify(initial));
+      const limits = { maxRequests: M1_MAX_REQUESTS, maxCatalogRequests: 0, maxCostUsd: M1_MAX_COST_USD };
+      const budget = new ApiBudget(file, limits, LIVE_RUN_LIMITS.E);
+      expect(await budget.status()).toMatchObject({ requests: 68, costUsd: 0.007817, inputTokens: 100, outputTokens: 10 });
+      expect(JSON.parse(await readFile(file, 'utf8'))).toEqual(initial);
+      for (let i = 0; i < 14; i++) {
+        const id = await budget.reserveInference(100);
+        await budget.settle(id, 100, { inputTokens: 1, outputTokens: 1 });
+      }
+      await expect(budget.reserveInference(100)).rejects.toThrow(/이번 시나리오/);
+      expect(await budget.status()).toMatchObject({ requests: 82, inputTokens: 114, outputTokens: 24 });
+
+      const resumed = new ApiBudget(file, limits, LIVE_RUN_LIMITS.E);
+      await resumed.reserveInference(100);
+      expect((await resumed.status()).requests).toBe(83);
+
+      await writeFile(file, JSON.stringify({ ...initial, requests: 119 }));
+      const last = new ApiBudget(file, limits, LIVE_RUN_LIMITS.E);
+      await last.reserveInference(100);
+      await expect(last.reserveInference(100)).rejects.toThrow(/120/);
+      expect((await last.status()).requests).toBe(120);
+
+      await writeFile(file, JSON.stringify({ ...initial, costMicroUsd: 199950 }));
+      const costly = new ApiBudget(file, limits, LIVE_RUN_LIMITS.E);
+      await expect(costly.reserveInference(100)).rejects.toThrow(/비용 상한/);
+      expect((await costly.status()).requests).toBe(68);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
