@@ -19,6 +19,7 @@ import {
   SCENARIO_PLAN,
   approvalAction,
   assertBudgetWithinCap,
+  assertDLiveStartBudget,
   assertInitialState,
   assertLiveAllowed,
   assertLiveBudgetPresent,
@@ -557,6 +558,7 @@ async function runScenario(dir, scenarioId) {
         assertOpenAiKeySaved(first.apiEnv);
       }
       await ensureVirtualCredentials(app.page, first.env, details);
+      if (mode === 'live' && scenarioId === 'D') assertDLiveStartBudget(readBudgetRaw(dir));
       started = true;
       await startScenario(app.page, scenarioId);
       const timeoutMs = mode === 'live' ? 6 * 60_000 : 90_000;
@@ -714,6 +716,11 @@ function writeReport(rawReport, userDir) {
       lines.push(`- 이전 승인 요청 무효: ${s.control.staleApprovalBlocked ? '확인' : '미확인'}`);
       lines.push(`- 반환 후 새 승인 요청: ${s.control.newApprovalId && s.control.newApprovalId !== s.control.originalApprovalId ? '확인' : '미확인'} / 거부 ${s.control.rejected ? '확인' : '미확인'}`);
       lines.push(`- 거부 전후 LMS 데이터 유지: 거부 전 ${s.control.unchangedBeforeDecision ? '확인' : '미확인'} / 거부 후 ${s.control.unchangedAfterRejection ? '확인' : '미확인'}`);
+      const controlEvents = (s.events ?? []).map(String);
+      const releasedIndex = controlEvents.findIndex((e) => e.startsWith('RUNNING: 제어권이 반환되어'));
+      const resumed = releasedIndex >= 0 && controlEvents.slice(releasedIndex + 1).some((e) => e.startsWith('모델 응답:'));
+      lines.push(`- 제어권 반환 후 작업 재개: ${resumed ? '확인' : '미확인'}`);
+      lines.push(`- 승인 요청 ID: 기존 ${s.control.originalApprovalId ?? '-'} / 신규 ${s.control.newApprovalId ?? '-'}`);
     }
     if (s.certificate) {
       lines.push(`- 이수증 파일: ${s.certificate.fileName} / ${s.certificate.courseId} / ${s.certificate.bytes}바이트`);
@@ -769,6 +776,7 @@ async function main() {
     else report.budgetBefore = readBudget(dir);
     assertBudgetWithinCap(report.budgetBefore);
     if (mode === 'live') assertRemainingLiveBudget(args.scenario, report.budgetBefore);
+    if (mode === 'live' && args.scenario === 'D') assertDLiveStartBudget(readBudgetRaw(dir));
     if (mode === 'live' && (report.budgetBefore.requests >= M1_MAX_REQUESTS || report.budgetBefore.costUsd >= M1_MAX_COST_USD)) {
       throw new Error('누적 예산이 상한에 도달해 LIVE 를 시작하지 않습니다');
     }

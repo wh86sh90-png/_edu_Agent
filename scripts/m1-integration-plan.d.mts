@@ -98,3 +98,4 @@ export const LIVE_SCENARIO_GATE: string;
 export const LIVE_RUN_LIMITS: Record<string, number>;
 export function assertRemainingLiveBudget(scenario: string, budget: { requests: number; costUsd: number }): void;
 export function recognizesClosedCourse(response: unknown): boolean;
+export function assertDLiveStartBudget(raw: string | null): void;
