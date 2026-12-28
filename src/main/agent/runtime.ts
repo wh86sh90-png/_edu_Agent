@@ -248,7 +248,16 @@ export class AgentRuntime {
       const scenario = SCENARIOS[id as ScenarioId];
       // 통합 시험 D 는 신청 승인 대기 중 제어권을 인수한다. 반환 후 새 화면에서 한 번 다시 진행한다.
       const retry = id === 'D' && process.env.AI_LAB_M1_MOCK_CONTROL === '1' ? { from: 3, after: 6 } : undefined;
-      const agent = this.attach(new ScriptedModelClient(scenario.steps, retry), 'scripted-mock');
+      // MOCK 전용 회귀 시험: 승인 요청 없이 모델이 종료한 LIVE D를 재현한다.
+      const earlyExit = id === 'D' && process.env.AI_LAB_M1_MOCK_CONTROL === 'early-exit';
+      const steps = earlyExit
+        ? [
+            ...scenario.steps.slice(0, 5),
+            { calls: [{ name: 'query', arguments: { role: 'button', name: '수강 신청' } }] },
+            { text: 'C-101 상세 화면을 확인했습니다. 수강 신청 승인을 요청합니다.' },
+          ]
+        : scenario.steps;
+      const agent = this.attach(new ScriptedModelClient(steps, retry), 'scripted-mock');
       await agent.start(scenario.request, scenario.goal, scenario.id);
     } finally {
       this.starting = false;

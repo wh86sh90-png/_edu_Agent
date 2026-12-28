@@ -73,6 +73,7 @@ export function assertScenarioResult(
       unchangedAfterRejection?: boolean;
     };
     modelFinalResponse?: string;
+    termination?: { code: string; reason: string };
     pdfFileVerified?: boolean;
   },
 ): void;
@@ -99,3 +100,12 @@ export const LIVE_RUN_LIMITS: Record<string, number>;
 export function assertRemainingLiveBudget(scenario: string, budget: { requests: number; costUsd: number }): void;
 export function recognizesClosedCourse(response: unknown): boolean;
 export function assertDLiveStartBudget(raw: string | null): void;
+
+export interface VerificationStep {
+  id: string;
+  label: string;
+  status: 'PASS' | 'FAIL' | 'NOT_RUN';
+  detail: string;
+}
+export function dVerificationSteps(details: Record<string, unknown>, error?: string): VerificationStep[];
+export function dFailureClassification(details: Record<string, unknown>, error?: string): { code: string; reason: string };

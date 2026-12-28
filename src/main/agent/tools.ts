@@ -100,7 +100,7 @@ export function buildTools(): ToolDef[] {
     },
     {
       name: 'query',
-      description: '역할(role)과 이름 일부로 요소를 찾는다. 결과의 참조 ID 로만 조작할 수 있다.',
+      description: '역할(role)과 이름 일부로 요소를 찾는다. role은 button, link 같은 영문 접근성 역할이며 정확히 일치해야 한다. 결과의 최신 참조 ID로 조작한다.',
       parameters: obj({ role: { type: 'string', maxLength: 30 }, name: { type: 'string', maxLength: 80 } }),
       assess: noApproval('low'),
       run: async (a, ctx) => {
@@ -110,7 +110,7 @@ export function buildTools(): ToolDef[] {
     },
     {
       name: 'click',
-      description: '화면 구조 확인에서 얻은 참조 ID 의 요소를 클릭한다. 신청 등 상태를 바꾸는 클릭은 사용자 승인이 필요하다.',
+      description: 'snapshot 또는 query에서 얻은 최신 참조 ID의 요소를 클릭한다. 수강 신청 승인 요청도 수강 신청 버튼에 이 도구를 호출하여 만든다. 앱이 먼저 사용자 승인을 요청하고, 승인된 경우에만 클릭한다. 거부되면 클릭하지 않는다.',
       parameters: obj({ ref: { type: 'string', pattern: '^e\\d{1,6}$' } }, ['ref']),
       assess: async (a, ctx) => {
         const d = await ctx.engine.describe(a.ref);
