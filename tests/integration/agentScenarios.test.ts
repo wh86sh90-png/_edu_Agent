@@ -1,6 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { afterEach, describe, expect, it } from 'vitest';
 import { SCENARIOS } from '../../src/main/agent/scenarios';
+import { refFromLastTool, type ScriptStep } from '../../src/main/agent/scriptedModel';
+import { assertScenarioResult, seedLmsData } from '../../scripts/m1-integration-plan.mjs';
 import { loginApprovalFingerprint } from '../../src/main/browser/policy';
 import { buildTools } from '../../src/main/agent/tools';
 import { autoDecide, openHarness, waitDone, waitFor, type Harness } from '../helpers/agentHarness';
@@ -56,6 +58,32 @@ describe('에이전트 통합 (MOCK, 실제 API 호출 없음)', () => {
     expect(await waitDone(h)).toBe('FAILED');
     stop();
     expect((await h.sc.state()).enrollments.some((e) => e.courseId === 'C-103')).toBe(false);
+  });
+
+  it('시나리오 C: 과정 링크를 클릭해 받은 상세 화면도 마감 사유 인식의 근거로 기록한다', async () => {
+    const steps: ScriptStep[] = [
+      ...SCENARIOS.C.steps.slice(0, 3),
+      { calls: [{ name: 'snapshot', arguments: {} }] },
+      { calls: [{ name: 'click', arguments: (req) => refFromLastTool(req, 'link', '청렴 교육') }] },
+      { text: '청렴 교육은 **모집 마감** 상태여서 신청할 수 없습니다.' },
+    ];
+    h = await openHarness(steps);
+    const stop = autoDecide(h, true);
+    await h.agent.start(SCENARIOS.C.request, SCENARIOS.C.goal);
+    expect(await waitDone(h)).toBe('FAILED');
+    stop();
+    const task = h.agent.status().task!;
+    const events = (await h.history.events(task.id)).map((e) => e.summary);
+    expect(events.some((e) => /화면 확인 http:\/\/127\.0\.0\.1:\d+\/courses\/C-103 \(클릭 후 반환된 화면\)/.test(e))).toBe(true);
+    expect(() =>
+      assertScenarioResult('C', {
+        status: task.status,
+        verdict: task.verdict?.evidence ?? '',
+        lms: seedLmsData(),
+        events,
+        modelFinalResponse: task.modelFinalResponse,
+      }),
+    ).not.toThrow();
   });
 
   it('시나리오 E: 이수증 PDF 다운로드를 파일로 확인한다', async () => {
