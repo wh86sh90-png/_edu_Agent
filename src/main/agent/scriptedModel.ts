@@ -12,8 +12,12 @@ export interface ScriptStep {
 export class ScriptedModelClient implements ModelClient {
   calls = 0;
   private i = 0;
+  private retried = false;
 
-  constructor(private readonly steps: ScriptStep[]) {}
+  constructor(
+    private readonly steps: ScriptStep[],
+    private readonly retry?: { from: number; after: number },
+  ) {}
 
   async listModels(): Promise<ApiModelInfo[]> {
     return [{ id: 'scripted-mock', displayName: '모의 모델' }];
@@ -22,6 +26,21 @@ export class ScriptedModelClient implements ModelClient {
   async *stream(req: ApiChatRequest): AsyncIterable<ApiStreamEvent> {
     if (req.signal?.aborted) throw new Error('모델 호출이 취소되었습니다');
     this.calls += 1;
+    if (this.retry && !this.retried && this.i === this.retry.after) {
+      const last = [...req.turns].reverse().find((t) => t.role === 'tool');
+      if (last && last.role === 'tool') {
+        let failed = false;
+        try {
+          failed = typeof (JSON.parse(last.output) as { error?: unknown }).error === 'string';
+        } catch {
+          failed = false;
+        }
+        if (failed) {
+          this.retried = true;
+          this.i = this.retry.from;
+        }
+      }
+    }
     const step = this.steps[this.i] ?? { text: '스크립트가 끝났습니다.' };
     this.i += 1;
     const toolCalls: ApiToolCall[] = (step.calls ?? []).map((c, n) => ({

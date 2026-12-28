@@ -39,7 +39,7 @@ export interface LmsSeed {
 
 export function parseArgs(argv: string[]): { live: boolean; scenario: string; userData: string };
 export function scenarioIds(scenario: string): string[];
-export function assertLiveScenario(live: boolean, scenario: string): void;
+export function assertLiveScenario(live: boolean, scenario: string, env?: NodeJS.ProcessEnv): void;
 export function assertLiveAllowed(input: { live: boolean; platform: string; env: NodeJS.ProcessEnv }): void;
 export function readBudgetSnapshot(raw: string | null): BudgetSnapshot;
 export function parseBudgetFile(raw: string): BudgetSnapshot;
@@ -60,6 +60,9 @@ export function assertScenarioResult(
     lms: LmsSeed;
     pdfCourseIds?: Array<string | null>;
     enrollApproved?: boolean;
+    events?: string[];
+    control?: { taken: boolean; unchanged: boolean; released: boolean };
+    pdfFileVerified?: boolean;
   },
 ): void;
 export function openaiConnection(apiEnv: unknown): { id?: string; key?: { saved?: boolean; savedAt?: string } } | null;
@@ -80,3 +83,6 @@ export function persistedTaskDetails(
   previousTaskIds: string[],
 ): { task: Record<string, unknown>; events: Array<Record<string, unknown>> } | null;
 export function scenarioDetails(scenarioId: string, details: Record<string, unknown>, snapshot: Record<string, unknown> | null, lms: unknown): Record<string, unknown>;
+export const LIVE_SCENARIO_GATE: string;
+export const LIVE_RUN_LIMITS: Record<string, number>;
+export function assertRemainingLiveBudget(scenario: string, budget: { requests: number; costUsd: number }): void;

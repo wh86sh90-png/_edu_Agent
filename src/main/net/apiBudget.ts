@@ -95,10 +95,12 @@ export const usdToMicro = (usd: number): number => Math.ceil(usd * 1_000_000);
 export class ApiBudget {
   private chain: Promise<unknown> = Promise.resolve();
   private seq = 0;
+  private runRequests = 0;
 
   constructor(
     private readonly file: string,
     readonly limits: ApiLimits = DEFAULT_API_LIMITS,
+    private readonly maxRunRequests: number | null = null,
   ) {}
 
   private serialize<T>(fn: () => Promise<T>): Promise<T> {
@@ -176,6 +178,9 @@ export class ApiBudget {
       if (p.requests >= this.limits.maxRequests) {
         throw new ApiBudgetError('requests_exhausted', `API 호출 상한(${this.limits.maxRequests}회)에 도달해 요청을 보내지 않았습니다.`);
       }
+      if (this.maxRunRequests !== null && (!Number.isInteger(this.maxRunRequests) || this.maxRunRequests < 1 || this.runRequests >= this.maxRunRequests)) {
+        throw new ApiBudgetError('requests_exhausted', `이번 시나리오의 API 호출 상한(${this.maxRunRequests}회)에 도달해 요청을 보내지 않았습니다.`);
+      }
       const cap = usdToMicro(this.limits.maxCostUsd);
       if (p.costMicroUsd + worstCaseMicroUsd > cap) {
         throw new ApiBudgetError(
@@ -192,6 +197,7 @@ export class ApiBudget {
         unsettled: p.unsettled + 1,
         reservations: { ...p.reservations, [id]: worstCaseMicroUsd },
       });
+      this.runRequests += 1;
       return id;
     });
   }

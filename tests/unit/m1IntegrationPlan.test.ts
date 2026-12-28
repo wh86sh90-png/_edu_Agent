@@ -96,7 +96,16 @@ describe('M1 통합 시험 규칙', () => {
 
   it('시나리오 성공은 신청 내역과 진도율로 판정한다', () => {
     const seed = seedLmsData();
-    expect(() => assertScenarioResult('C', { lms: seed, status: 'FAILED', verdict: '신청 내역 없음', note: '' })).not.toThrow();
+    expect(() => assertScenarioResult('C', { lms: seed, status: 'FAILED', verdict: '신청 내역 없음', note: '' })).toThrow(/로그인/);
+    expect(() =>
+      assertScenarioResult('C', {
+        lms: seed,
+        status: 'FAILED',
+        verdict: '미확인 로그인 성공. 나의 강의실에 과정 C-103 신청 내역 없음',
+        note: '',
+        events: ['승인: 로그인 / 대상 모의 LMS 가상 계정', '로그인 성공', '이동 /courses/C-103', '화면 확인 http://127.0.0.1:1234/courses/C-103 (요소 3개)'],
+      }),
+    ).not.toThrow();
     expect(() =>
       assertScenarioResult('A', {
         lms: { ...seed, enrollments: [...seed.enrollments, { userId: 'EMP-0001', courseId: 'C-101', progress: 0 }] },

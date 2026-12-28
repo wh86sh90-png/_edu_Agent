@@ -96,7 +96,12 @@ async function main(): Promise<void> {
 
   const lmsStore = new SecureStore(join(userData, 'lms-credentials'), encryptor);
   // M1 실제 모델 경로. M0 연결 예산(8회)과 파일을 분리한다. 승인 전에는 client() 가 호출되지 않는다.
-  const m1Budget = new ApiBudget(join(userData, 'lab', 'api-budget.m1-openai.json'), { maxRequests: 80, maxCatalogRequests: 0, maxCostUsd: 0.2 });
+  const runLimit = process.env.AI_LAB_M1_RUN_LIMIT;
+  const m1Budget = new ApiBudget(
+    join(userData, 'lab', 'api-budget.m1-openai.json'),
+    { maxRequests: 80, maxCatalogRequests: 0, maxCostUsd: 0.2 },
+    runLimit === undefined ? null : /^\d+$/.test(runLimit) ? Number(runLimit) : 0,
+  );
   const agentRuntime = new AgentRuntime(userData, lmsStore, {
     allowed: () => isM1LiveAllowed() && isApiVendorAllowed('openai'),
     model: 'gpt-6-luna',
