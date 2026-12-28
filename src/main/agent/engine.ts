@@ -511,7 +511,18 @@ export class AgentEngine {
 
     if (assessment.risk === 'high' && assessment.subject) {
       const decision = await this.requestApproval(tool.name, assessment.subject);
-      if (!decision.approved) return fail(decision.reason);
+      if (!decision.approved) {
+        const result = await fail(decision.reason);
+        if (decision.invalidatedByTakeover) {
+          return {
+            ok: false,
+            body: {
+              error: '사용자가 제어권을 인수하여 기존 승인 요청이 무효화되었습니다. 이 작업은 실행되지 않았습니다. 사용자가 신청을 거부한 것이 아닙니다. 제어권이 반환되면 현재 화면을 다시 확인하고, 필요한 작업은 새로운 승인을 요청하세요.',
+            },
+          };
+        }
+        return result;
+      }
       if (this.blockedByControl()) return fail('승인 이후 작업이 멈추어 상태 변경을 실행하지 않았습니다');
       // 승인 후 재검증: 화면이나 대상이 바뀌었으면 기존 승인은 무효이며 다시 확인해야 한다.
       let again: ApprovalSubject | undefined;
@@ -603,7 +614,7 @@ export class AgentEngine {
     });
   }
 
-  private requestApproval(tool: string, subject: ApprovalSubject): Promise<{ approved: boolean; reason: string }> {
+  private requestApproval(tool: string, subject: ApprovalSubject): Promise<{ approved: boolean; reason: string; invalidatedByTakeover?: boolean }> {
     const task = this.current as TaskRecord;
     if (this.blockedByControl()) return Promise.resolve({ approved: false, reason: '작업이 멈추어 승인을 요청하지 않았습니다' });
     return new Promise((resolve) => {
@@ -622,7 +633,15 @@ export class AgentEngine {
           }
           const held = task.status === 'PAUSED' || task.status === 'USER_CONTROL' || this.stopRequested || this.suppressRun || this.taskTimedOut();
           void this.setStatus(held ? task.status : 'RUNNING');
-          resolve(approved ? { approved: true, reason: '' } : { approved: false, reason: this.stopRequested ? '작업이 중단되었습니다' : '사용자가 승인하지 않았습니다' });
+          resolve(
+            approved
+              ? { approved: true, reason: '' }
+              : {
+                  approved: false,
+                  reason: this.stopRequested ? '작업이 중단되었습니다' : '사용자가 승인하지 않았습니다',
+                  invalidatedByTakeover: !this.stopRequested && this.cancelReason === 'takeover',
+                },
+          );
         },
       };
       void this.setStatus('WAITING_APPROVAL', `승인 대기: ${subject.action} / 대상 ${subject.target}`);

@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { ApiBudget } from '../../src/main/net/apiBudget';
 import {
   approvalAction,
+  assertDLiveStartBudget,
   assertRemainingLiveBudget,
   assertScenarioResult,
   assertLiveScenario,
@@ -32,13 +33,33 @@ describe('B~E LIVE 개별 실행 준비', () => {
   });
 
   it('누적 예산이 줄어들거나 상한에 도달하면 시작하지 않는다', () => {
-    expect(() => assertRemainingLiveBudget('C', { requests: 88, costUsd: 0.010090 })).not.toThrow();
-    expect(() => assertRemainingLiveBudget('E', { requests: 0, costUsd: 0 })).toThrow(/88/);
-    expect(() => assertRemainingLiveBudget('D', { requests: 68, costUsd: 0.007817 })).toThrow(/88/);
-    expect(() => assertRemainingLiveBudget('E', { requests: 89, costUsd: 0.01 })).not.toThrow();
+    expect(() => assertRemainingLiveBudget('D', { requests: 96, costUsd: 0.010987 })).not.toThrow();
+    expect(() => assertRemainingLiveBudget('E', { requests: 0, costUsd: 0 })).toThrow(/96/);
+    expect(() => assertRemainingLiveBudget('D', { requests: 88, costUsd: 0.010090 })).toThrow(/96/);
+    expect(() => assertRemainingLiveBudget('E', { requests: 97, costUsd: 0.011 })).not.toThrow();
     expect(() => assertRemainingLiveBudget('E', { requests: 119, costUsd: 0.01 })).not.toThrow();
     expect(() => assertRemainingLiveBudget('E', { requests: 120, costUsd: 0.01 })).toThrow();
-    expect(() => assertRemainingLiveBudget('E', { requests: 88, costUsd: 0.2 })).toThrow();
+    expect(() => assertRemainingLiveBudget('E', { requests: 96, costUsd: 0.2 })).toThrow();
+  });
+
+  it('D LIVE 는 누적 96회, $0.010987에서만 시작한다', () => {
+    const base = { version: 1, requests: 96, catalogRequests: 0, costMicroUsd: 10987, inputTokens: 101467, outputTokens: 1562, unsettled: 0, reservations: {} };
+    const raw = JSON.stringify(base);
+    expect(() => assertDLiveStartBudget(raw)).not.toThrow();
+    expect(JSON.parse(raw)).toEqual(base);
+    expect(() => assertDLiveStartBudget(null)).toThrow();
+    expect(() => assertDLiveStartBudget('invalid')).toThrow();
+    for (const change of [
+      { requests: 95 },
+      { requests: 97 },
+      { requests: 112 },
+      { costMicroUsd: 10986 },
+      { costMicroUsd: 10988 },
+      { unsettled: 1 },
+      { reservations: { pending: 100 } },
+    ]) {
+      expect(() => assertDLiveStartBudget(JSON.stringify({ ...base, ...change }))).toThrow(/LIVE D를 시작하지 않습니다/);
+    }
   });
 
   it('B~E LIVE 는 로그인만 승인하고 수강 신청은 거부한다', () => {
@@ -149,6 +170,9 @@ describe('B~E LIVE 개별 실행 준비', () => {
     };
     expect(() => assertScenarioResult('D', base)).not.toThrow();
     expect(() => assertScenarioResult('D', { ...base, control: { ...control, unchanged: false } })).toThrow(/제어권/);
+    const duringControl = [...base.events];
+    duringControl.splice(duringControl.indexOf('USER_CONTROL: 제어권 인수') + 1, 0, '모델 응답: 도구 호출 1건');
+    expect(() => assertScenarioResult('D', { ...base, events: duringControl })).toThrow(/사용자 제어 중/);
     expect(() => assertScenarioResult('D', { ...base, events: base.events.filter((e) => !e.startsWith('모델 응답')) })).toThrow(/재개/);
     expect(() => assertScenarioResult('D', { ...base, status: 'BUDGET_EXHAUSTED' })).toThrow();
     expect(() => assertScenarioResult('D', { ...base, control: { ...control, newApprovalId: 'old' } })).toThrow(/새로운/);

@@ -37,7 +37,7 @@ export const SCENARIO_PLAN = {
   D: {
     id: 'D',
     title: '제어권',
-    request: '개인정보 보호 교육 신청 화면으로 이동해 수강 신청 승인을 요청해 줘. 제어권을 인수했다가 반환하면 새 화면을 다시 확인하고 수강 신청 승인을 한 번 더 요청해 줘. 신청이 거부되면 더 시도하지 말고 종료해 줘.',
+    request: '개인정보 보호 교육(C-101) 신청 화면으로 이동해 수강 신청 승인을 요청해 줘. 제어권을 인수했다가 반환하면 새 화면을 다시 확인하고 수강 신청 승인을 한 번 더 요청해 줘. 사용자가 수강 신청 승인 요청을 거부하면 추가 도구를 사용하지 말고 바로 종료해 줘.',
     goalKind: 'enroll',
     courseId: 'C-101',
     courseTitle: '개인정보 보호 교육',
@@ -92,8 +92,17 @@ export function assertLiveScenario(live, scenario, env = {}) {
 export function assertRemainingLiveBudget(scenario, budget) {
   if (!['B', 'C', 'D', 'E'].includes(scenario)) return;
   assertBudgetWithinCap(budget);
-  if (budget.requests < 88) throw new Error('누적 호출 수가 시나리오 E 완료 시점의 88회보다 적습니다. 기존 예산 기록을 확인하세요.');
+  if (budget.requests < 96) throw new Error('누적 호출 수가 시나리오 C 완료 시점의 96회보다 적습니다. 기존 예산 기록을 확인하세요.');
   if (budget.requests >= M1_MAX_REQUESTS || budget.costUsd >= M1_MAX_COST_USD) throw new Error('누적 예산이 상한에 도달해 LIVE 를 시작하지 않습니다.');
+}
+
+/** D LIVE 는 C 완료 시점의 누적 사용량에서 한 번만 시작한다. 예산 파일은 읽기만 한다. */
+export function assertDLiveStartBudget(raw) {
+  assertLiveBudgetPresent(raw);
+  const p = JSON.parse(raw);
+  if (p.requests !== 96 || p.costMicroUsd !== 10987 || p.unsettled !== 0 || Object.keys(p.reservations).length !== 0) {
+    throw new Error('LIVE D 시작 기준은 누적 96회, $0.010987, 미정산 호출 0회입니다. 현재 누적 예산이 다르므로 LIVE D를 시작하지 않습니다.');
+  }
 }
 
 /** LIVE 는 --live 와 두 게이트가 모두 있을 때만 허용한다. 클라우드(비 darwin)에서는 거부한다. */
@@ -318,6 +327,10 @@ function assertAdditionalScenarioResult(id, result) {
     const taken = events.findIndex((e) => e.startsWith('USER_CONTROL:'));
     const released = events.findIndex((e, i) => i > taken && e.startsWith('RUNNING: 제어권이 반환되어'));
     if (taken < 0 || released < 0) fail('제어권 인수와 반환 기록이 없습니다.');
+    const held = events.slice(taken + 1, released);
+    if (held.some((e) => /^(모델 응답:|이동 |클릭 |입력 |화면 확인 |요소 조회 |다운로드 |브라우저 |WAITING_APPROVAL|승인:)/.test(e))) {
+      fail('사용자 제어 중 에이전트가 동작했습니다.');
+    }
     const after = events.slice(released + 1);
     if (!after.some((e) => e.startsWith('모델 응답:'))) fail('제어권 반환 후 에이전트가 작업을 재개하지 않았습니다.');
     if (!c.originalApprovalId || !c.newApprovalId || c.originalApprovalId === c.newApprovalId) {
