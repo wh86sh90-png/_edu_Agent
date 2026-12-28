@@ -1,6 +1,6 @@
 import { mkdir, readFile, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { chromium, type Browser, type BrowserContext, type Download, type Locator, type Page } from 'playwright-core';
+import { chromium, type Browser, type BrowserContext, type Download, type Frame, type Locator, type Page, type Request, type Response } from 'playwright-core';
 import { decideRequest, isSensitivePath, isStateChangingClick, loginApprovalFingerprint, resolveNavigation } from './policy';
 import { BrowserEngineError, type DownloadRecord, type EngineState, type PageSnapshot, type SnapshotElement } from './types';
 
@@ -30,6 +30,15 @@ interface AriaNode {
   ref?: string;
   url?: string;
   children?: Array<AriaNode | string>;
+}
+
+export type LoginResult =
+  | { ok: true; reason: 'ok' }
+  | { ok: false; reason: 'credentials' }
+  | { ok: false; reason: 'navigation' | 'session'; message: string };
+
+export function loginFailureMessage(r: Exclude<LoginResult, { ok: true }>): string {
+  return r.reason === 'credentials' ? '로그인 실패: 자격증명 오류' : `로그인 실패: ${r.message}`;
 }
 
 const INTERACTIVE = new Set(['button', 'link', 'textbox', 'checkbox', 'radio', 'combobox', 'searchbox', 'menuitem', 'tab', 'switch', 'option']);
@@ -508,21 +517,149 @@ export class BrowserEngine {
    * 로그인 전용: 앱이 보관한 가상 자격증명을 직접 입력한다. 값은 호출자에게 돌려주지 않는다.
    * 일반 fill 도구와 달리 비밀번호 입력란에 쓸 수 있는 유일한 경로다.
    */
-  async loginWith(creds: { userId: string; password: string }): Promise<{ ok: boolean; reason: 'ok' | 'credentials' }> {
+  async loginWith(creds: { userId: string; password: string }): Promise<LoginResult> {
     const page = this.requireAgent();
+    const cleanup: Array<() => void> = [];
     try {
-      if (!/\/login$/.test(new URL(page.url()).pathname)) throw new BrowserEngineError('invalid_argument', '로그인 화면이 아닙니다');
+      if (new URL(page.url()).pathname !== '/login') throw new BrowserEngineError('invalid_argument', '로그인 화면이 아닙니다');
       this.consumeGrant(loginApprovalFingerprint(this.currentUrl()));
       const user = page.locator('input[name=user]');
       const pass = page.locator('input[type=password]');
       await user.fill(creds.userId);
       await pass.fill(creds.password);
-      await Promise.all([page.waitForLoadState('domcontentloaded'), page.locator('button[type=submit]').click()]);
-      await page.waitForLoadState('domcontentloaded').catch(() => undefined);
-      const ok = !/\/login/.test(new URL(page.url()).pathname);
+
+      const timeout = this.o.actionTimeoutMs;
+      const isLoginPost = (req: Request): boolean => {
+        try {
+          const u = new URL(req.url());
+          return u.origin === new URL(this.o.allowedOrigin).origin && u.pathname === '/login' && req.method() === 'POST';
+        } catch {
+          return false;
+        }
+      };
+
+      // 현재 로그인 화면의 domcontentloaded 는 이미 끝나 있으므로, 제출 응답과 이후 페이지 전환을 따로 기다린다.
+      let loginRequest: Request | null = null;
+      let resolvePost!: (r: Response) => void;
+      let rejectPost!: (e: Error) => void;
+      let resolveNext!: (r: Response) => void;
+      let rejectNext!: (e: Error) => void;
+      const post = new Promise<Response>((resolve, reject) => {
+        resolvePost = resolve;
+        rejectPost = reject;
+      });
+      const next = new Promise<Response>((resolve, reject) => {
+        resolveNext = resolve;
+        rejectNext = reject;
+      });
+      let resolveFrame!: () => void;
+      const frame = new Promise<void>((resolve) => {
+        resolveFrame = resolve;
+      });
+      void post.catch(() => undefined);
+      void next.catch(() => undefined);
+
+      const onResponse = (r: Response): void => {
+        const req = r.request();
+        if (isLoginPost(req)) {
+          loginRequest = req;
+          resolvePost(r);
+        } else if (loginRequest && req.redirectedFrom() === loginRequest) {
+          resolveNext(r);
+        }
+      };
+      const onFailed = (req: Request): void => {
+        if (isLoginPost(req)) rejectPost(new BrowserEngineError('browser_error', '로그인 요청 실패: 로그인 응답을 받지 못했습니다'));
+        else if (loginRequest && req.redirectedFrom() === loginRequest) {
+          rejectNext(new BrowserEngineError('browser_error', '로그인 후 페이지 전환 오류: 이동 대상 화면을 열지 못했습니다'));
+        }
+      };
+      const onFrame = (f: Frame): void => {
+        if (f === page.mainFrame()) resolveFrame();
+      };
+      page.on('response', onResponse);
+      page.on('requestfailed', onFailed);
+      page.on('framenavigated', onFrame);
+      cleanup.push(() => {
+        page.off('response', onResponse);
+        page.off('requestfailed', onFailed);
+        page.off('framenavigated', onFrame);
+      });
+
+      const wait = async <T>(promise: Promise<T>, message: string): Promise<T> => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          return await Promise.race([
+            promise,
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new BrowserEngineError('timeout', message)), timeout);
+            }),
+          ]);
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+
+      await page.locator('button[type=submit]').click();
+      const response = await wait(post, '로그인 시간 초과');
+      const status = response.status();
       this.refs.clear();
       this.generation += 1;
-      return ok ? { ok: true, reason: 'ok' } : { ok: false, reason: 'credentials' };
+
+      if (status === 401 || status === 403) {
+        await wait(frame, '로그인 시간 초과').catch(() => undefined);
+        return { ok: false, reason: 'credentials' };
+      }
+      if (status < 300 || status >= 400) {
+        return { ok: false, reason: 'navigation', message: `로그인 후 페이지 전환 오류: 로그인 응답 HTTP ${status}` };
+      }
+
+      let destination: Response;
+      try {
+        destination = await wait(next, '로그인 시간 초과');
+        await wait(frame, '로그인 시간 초과');
+      } catch (e) {
+        if (e instanceof BrowserEngineError && e.code === 'timeout') {
+          return { ok: false, reason: 'navigation', message: '로그인 후 페이지 전환 오류: 시간 초과' };
+        }
+        if (e instanceof BrowserEngineError) return { ok: false, reason: 'navigation', message: e.message };
+        throw e;
+      }
+      await page.waitForLoadState('domcontentloaded', { timeout });
+
+      const current = new URL(page.url());
+      const allowed = decideRequest(page.url(), this.o.allowedOrigin);
+      if (!allowed.allowed || current.origin !== new URL(this.o.allowedOrigin).origin) {
+        return { ok: false, reason: 'navigation', message: '로그인 후 페이지 전환 오류: 허용되지 않은 화면으로 이동했습니다' };
+      }
+      if (current.pathname === '/login') {
+        return { ok: false, reason: 'session', message: '로그인 세션 확인 실패: 로그인 화면으로 돌아왔습니다' };
+      }
+      if (destination.status() < 200 || destination.status() >= 300) {
+        return { ok: false, reason: 'navigation', message: `로그인 후 페이지 전환 오류: 이동 대상 HTTP ${destination.status()}` };
+      }
+
+      // 현재 화면을 바꾸지 않고 같은 브라우저 세션으로 보호된 화면을 요청해 세션을 확인한다.
+      const context = this.context;
+      if (!context) throw new BrowserEngineError('not_running', '브라우저가 실행되어 있지 않습니다');
+      const cookies = await context.cookies(this.o.allowedOrigin);
+      if (!cookies.some((c) => c.name === 'lms_sid' && c.value.length > 0)) {
+        return { ok: false, reason: 'session', message: '로그인 세션 확인 실패: 세션이 없습니다' };
+      }
+      const session = await context.request.get(`${this.o.allowedOrigin}/my`, { maxRedirects: 0, timeout });
+      try {
+        if (session.status() >= 300 && session.status() < 400) {
+          return { ok: false, reason: 'session', message: '로그인 세션 확인 실패: 서버가 세션을 인정하지 않았습니다' };
+        }
+        if (session.status() !== 200) {
+          return { ok: false, reason: 'session', message: `로그인 세션 확인 실패: HTTP ${session.status()}` };
+        }
+      } finally {
+        await session.dispose();
+      }
+      this.refs.clear();
+      this.generation += 1;
+      return { ok: true, reason: 'ok' };
     } catch (e) {
       if (e instanceof BrowserEngineError) {
         if (e.code === 'timeout') throw new BrowserEngineError('timeout', '로그인 시간 초과');
@@ -532,6 +669,7 @@ export class BrowserEngine {
       if (wrapped.code === 'timeout') throw new BrowserEngineError('timeout', '로그인 시간 초과');
       throw wrapped;
     } finally {
+      for (const fn of cleanup) fn();
       await this.clearPasswordIfPresent(page);
     }
   }
@@ -546,6 +684,7 @@ export class BrowserEngine {
   /** 세션이 있는지만 확인한다. 로그인하거나 신청 여부를 판정하지 않는다. */
   async hasSession(): Promise<boolean> {
     await this.navigate('/my');
-    return !/\/login/.test(new URL(this.currentUrl()).pathname);
+    const u = new URL(this.currentUrl());
+    return u.origin === new URL(this.o.allowedOrigin).origin && u.pathname === '/my';
   }
 }

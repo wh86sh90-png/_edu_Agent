@@ -73,3 +73,10 @@ export function assertUsageDelta(
   before: { requests: number; inputTokens?: number; outputTokens?: number },
   after: { requests: number; costUsd: number; inputTokens?: number; outputTokens?: number },
 ): void;
+export function redactReport<T>(value: T, secrets?: string[]): T;
+export function persistedTaskDetails(
+  tasks: unknown,
+  events: unknown,
+  previousTaskIds: string[],
+): { task: Record<string, unknown>; events: Array<Record<string, unknown>> } | null;
+export function scenarioDetails(scenarioId: string, details: Record<string, unknown>, snapshot: Record<string, unknown> | null, lms: unknown): Record<string, unknown>;

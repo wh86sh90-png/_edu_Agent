@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { ApiToolCall, ApiTurn, ModelClient } from '../api/types';
-import type { BrowserEngine } from '../browser/engine';
+import { loginFailureMessage, type BrowserEngine } from '../browser/engine';
 import { loginApprovalFingerprint } from '../browser/policy';
 import { BrowserEngineError } from '../browser/types';
 import type { LmsCredentialStore } from './credentials';
@@ -629,7 +629,7 @@ export class AgentEngine {
         this.d.engine.grantStateChange(loginApprovalFingerprint(this.d.engine.currentUrl()));
         try {
           const r = await this.d.engine.loginWith(c);
-          if (!r.ok) return { ok: false, evidence: '로그인 실패: 자격증명 오류' };
+          if (!r.ok) return { ok: false, evidence: loginFailureMessage(r) };
         } catch (e) {
           const message = e instanceof Error ? e.message : '로그인 실패';
           return { ok: false, evidence: /시간 초과/.test(message) ? '로그인 시간 초과' : `로그인 실패: ${message}` };

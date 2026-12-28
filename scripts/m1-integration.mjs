@@ -27,7 +27,10 @@ import {
   lockPidFromTarget,
   parseArgs,
   parseBudgetFile,
+  persistedTaskDetails,
   readBudgetSnapshot,
+  redactReport,
+  scenarioDetails,
   scenarioIds,
   seedLmsData,
 } from './m1-integration-plan.mjs';
@@ -313,19 +316,25 @@ async function statusOf(page) {
   });
 }
 
-async function ensureVirtualCredentials(page, env) {
-  if (env?.credentialsSaved) return;
-  if (mode === 'live') throw new Error('MacBook 에 모의 LMS 가상 계정 저장이 없습니다. 기존 앱에서 가상 계정을 저장한 뒤 다시 실행하세요.');
-  const panel = page.locator('.agent-panel');
-  await panel.getByLabel('가상 아이디').fill('EMP-0001');
-  await panel.getByLabel('가상 비밀번호').fill('mock-lms-pass-0001');
-  await panel.getByRole('button', { name: '자격증명 저장' }).click();
-  try {
-    await page.getByText('가상 계정 저장: 됨').waitFor({ timeout: 10_000 });
-  } catch {
-    const message = await panel.locator('.message').textContent().catch(() => '');
-    throw new Error(`가상 계정 저장에 실패했습니다${message ? `: ${message}` : ''}`);
+async function ensureVirtualCredentials(page, env, details) {
+  if (!env?.credentialsSaved && mode !== 'live') {
+    const panel = page.locator('.agent-panel');
+    await panel.getByLabel('가상 아이디').fill('EMP-0001');
+    await panel.getByLabel('가상 비밀번호').fill('mock-lms-pass-0001');
+    await panel.getByRole('button', { name: '자격증명 저장' }).click();
+    try {
+      await page.getByText('가상 계정 저장: 됨').waitFor({ timeout: 10_000 });
+    } catch {
+      const message = await panel.locator('.message').textContent().catch(() => '');
+      throw new Error(`가상 계정 저장에 실패했습니다${message ? `: ${message}` : ''}`);
+    }
   }
+  const checked = await page.evaluate(async () => window.agentLab.precheckCredentials());
+  const precheck = checked?.ok
+    ? checked.value
+    : { ok: false, reason: 'error', message: '가상 계정 로그인 사전 검증을 실행하지 못했습니다. 모델을 호출하지 않고 중단합니다. Test Lab 에서 모의 LMS 가상 계정을 다시 등록한 뒤 시험을 다시 실행하세요.' };
+  details.credentialPrecheck = precheck;
+  if (!precheck?.ok) throw new Error(precheck?.message || '가상 계정 로그인 사전 검증에 실패했습니다');
 }
 
 async function startScenario(page, scenarioId) {
@@ -374,79 +383,151 @@ async function exerciseControl(page, notes) {
   await sleep(400);
 }
 
-async function runScenario(dir, scenarioId) {
-  resetLmsOnly(dir);
-  const before = readJson(lmsPath(dir));
-  assertInitialState(scenarioId, before);
-  const app = await launchApp(dir);
-  const notes = [];
-  let enrollApproved = false;
+function persistedTasks(dir) {
   try {
-    const first = await statusOf(app.page);
-    if (!first.env?.lmsOrigin?.startsWith('http://127.0.0.1:')) throw new Error('모의 LMS 가 루프백에서 시작되지 않았습니다');
-    if (mode === 'mock' && first.env.liveModelAllowed) throw new Error('MOCK 실행인데 실제 모델 게이트가 열려 있습니다');
-    if (mode === 'live') {
-      if (!first.env.liveModelAllowed) throw new Error('LIVE 게이트가 앱에서 열리지 않았습니다');
-      assertOpenAiKeySaved(first.apiEnv);
-    }
-    await ensureVirtualCredentials(app.page, first.env);
-    await startScenario(app.page, scenarioId);
-    const timeoutMs = mode === 'live' ? 6 * 60_000 : 90_000;
-    const deadline = Date.now() + timeoutMs;
-    let controlDone = scenarioId !== 'D' || mode !== 'live';
-    let last = null;
-    while (Date.now() < deadline) {
-      last = await statusOf(app.page);
-      const pending = last.status?.pendingApproval;
-      if (pending) {
-        const action = approvalAction(scenarioId, bannerOf(pending), mode);
-        if (action === 'approve' || action === 'reject') {
-          if (action === 'approve' && /수강 신청/.test(pending.subject.action)) enrollApproved = true;
-          await app.page.locator('.agent-panel .banner').getByRole('button', { name: action === 'approve' ? '승인' : '거부' }).click();
-          notes.push(`${action === 'approve' ? '승인' : '거부'}: ${pending.subject.action} / ${pending.subject.target}`);
-        }
-      } else if (!controlDone && ['RUNNING', 'PAUSED', 'USER_CONTROL'].includes(last.status?.task?.status)) {
-        await exerciseControl(app.page, notes);
-        controlDone = true;
+    const tasks = readJson(join(dir, 'agent', 'tasks.json'));
+    return Array.isArray(tasks) ? tasks : [];
+  } catch {
+    return [];
+  }
+}
+
+function persistedEvents(dir) {
+  try {
+    const path = join(dir, 'agent', 'history.jsonl');
+    if (!existsSync(path)) return [];
+    return readFileSync(path, 'utf8').split('\n').filter(Boolean).flatMap((line) => {
+      try {
+        return [JSON.parse(line)];
+      } catch {
+        return [];
       }
-      const st = last.status?.task?.status;
-      if (st && ['SUCCEEDED', 'FAILED', 'STOPPED', 'BUDGET_EXHAUSTED'].includes(st) && !last.status.busy) break;
-      await sleep(400);
+    });
+  } catch {
+    return [];
+  }
+}
+
+async function runScenario(dir, scenarioId) {
+  const details = { id: scenarioId, status: null, verdict: '', note: '', approvals: [], events: [], eventLog: [] };
+  const previousTaskIds = persistedTasks(dir).map((t) => t.id);
+  let started = false;
+  let app = null;
+  let last = null;
+  const collect = () => {
+    let snapshot = null;
+    if (started) {
+      const persisted = persistedTaskDetails(persistedTasks(dir), persistedEvents(dir), previousTaskIds);
+      const live = last?.status;
+      const liveTask = live?.task && !previousTaskIds.includes(live.task.id) ? live.task : null;
+      if (persisted) {
+        snapshot = {
+          task: { ...(liveTask ?? {}), ...persisted.task },
+          events: persisted.events.length >= (liveTask ? (live.events ?? []).length : 0) ? persisted.events : live.events,
+          apiUsage: live?.apiUsage,
+          downloads: live?.downloads,
+        };
+      } else if (liveTask) {
+        snapshot = live;
+      }
     }
-    last = await statusOf(app.page);
-    const task = last.status?.task;
-    if (!task || !['SUCCEEDED', 'FAILED', 'STOPPED', 'BUDGET_EXHAUSTED'].includes(task.status)) {
-      throw new Error(`시나리오 ${scenarioId} 가 제한 시간 안에 끝나지 않았습니다`);
+    let lms = null;
+    try {
+      lms = readJson(lmsPath(dir));
+    } catch {
+      /* LMS 파일을 읽지 못한 상태를 보고서에 남긴다 */
     }
-    if (!controlDone) notes.push('제어권 확인을 작업 종료 전에 수행하지 못했습니다');
-    const lms = readJson(lmsPath(dir));
-    const pdfCourseIds = (last.status.downloads ?? []).filter((d) => d.isPdf).map((d) => d.courseId);
-    const result = {
-      mode,
-      status: task.status,
-      verdict: task.verdict ? `${task.verdict.ok ? '확인' : '미확인'} ${task.verdict.evidence}` : '',
-      note: task.note ?? '',
-      lms,
-      pdfCourseIds,
-      enrollApproved,
-      events: (last.status.events ?? []).map((e) => e.summary),
-      usage: last.status.apiUsage,
-    };
-    assertScenarioResult(scenarioId, result);
-    return {
-      id: scenarioId,
-      ok: true,
-      status: task.status,
-      verdict: result.verdict,
-      note: result.note,
-      pdfCourseIds,
-      enrollApproved,
-      approvals: notes,
-      usage: result.usage,
-      events: result.events.slice(-8),
-    };
-  } finally {
-    await closeApp(app);
+    return scenarioDetails(scenarioId, details, snapshot, lms);
+  };
+
+  try {
+    resetLmsOnly(dir);
+    const before = readJson(lmsPath(dir));
+    assertInitialState(scenarioId, before);
+    app = await launchApp(dir);
+    const notes = details.approvals;
+    let enrollApproved = false;
+    try {
+      const first = await statusOf(app.page);
+      if (!first.env?.lmsOrigin?.startsWith('http://127.0.0.1:')) throw new Error('모의 LMS 가 루프백에서 시작되지 않았습니다');
+      if (mode === 'mock' && first.env.liveModelAllowed) throw new Error('MOCK 실행인데 실제 모델 게이트가 열려 있습니다');
+      if (mode === 'live') {
+        if (!first.env.liveModelAllowed) throw new Error('LIVE 게이트가 앱에서 열리지 않았습니다');
+        assertOpenAiKeySaved(first.apiEnv);
+      }
+      await ensureVirtualCredentials(app.page, first.env, details);
+      started = true;
+      await startScenario(app.page, scenarioId);
+      const timeoutMs = mode === 'live' ? 6 * 60_000 : 90_000;
+      const deadline = Date.now() + timeoutMs;
+      let controlDone = scenarioId !== 'D' || mode !== 'live';
+      while (Date.now() < deadline) {
+        last = await statusOf(app.page);
+        const pending = last.status?.pendingApproval;
+        if (pending) {
+          const action = approvalAction(scenarioId, bannerOf(pending), mode);
+          if (action === 'approve' || action === 'reject') {
+            if (action === 'approve' && /수강 신청/.test(pending.subject.action)) {
+              enrollApproved = true;
+              details.enrollApproved = true;
+            }
+            await app.page.locator('.agent-panel .banner').getByRole('button', { name: action === 'approve' ? '승인' : '거부' }).click();
+            notes.push(`${action === 'approve' ? '승인' : '거부'}: ${pending.subject.action} / ${pending.subject.target}`);
+          }
+        } else if (!controlDone && ['RUNNING', 'PAUSED', 'USER_CONTROL'].includes(last.status?.task?.status)) {
+          await exerciseControl(app.page, notes);
+          controlDone = true;
+        }
+        const st = last.status?.task?.status;
+        if (st && ['SUCCEEDED', 'FAILED', 'STOPPED', 'BUDGET_EXHAUSTED'].includes(st) && !last.status.busy) break;
+        await sleep(400);
+      }
+      last = await statusOf(app.page);
+      const task = last.status?.task;
+      if (!task || !['SUCCEEDED', 'FAILED', 'STOPPED', 'BUDGET_EXHAUSTED'].includes(task.status)) {
+        throw new Error(`시나리오 ${scenarioId} 가 제한 시간 안에 끝나지 않았습니다`);
+      }
+      if (!controlDone) notes.push('제어권 확인을 작업 종료 전에 수행하지 못했습니다');
+      const lms = readJson(lmsPath(dir));
+      const pdfCourseIds = (last.status.downloads ?? []).filter((d) => d.isPdf).map((d) => d.courseId);
+      const result = {
+        mode,
+        status: task.status,
+        verdict: task.verdict ? `${task.verdict.ok ? '확인' : '미확인'} ${task.verdict.evidence}` : '',
+        note: task.note ?? '',
+        lms,
+        pdfCourseIds,
+        enrollApproved,
+        events: (last.status.events ?? []).map((e) => e.summary),
+        usage: last.status.apiUsage,
+      };
+      assertScenarioResult(scenarioId, result);
+      return {
+        ...collect(),
+        id: scenarioId,
+        ok: true,
+        status: task.status,
+        verdict: result.verdict,
+        note: result.note,
+        pdfCourseIds,
+        enrollApproved,
+        approvals: notes,
+        usage: result.usage,
+      };
+    } catch (e) {
+      try {
+        last = await statusOf(app.page);
+      } catch {
+        /* 저장된 이력으로 보고서를 만든다 */
+      }
+      throw e;
+    } finally {
+      await closeApp(app);
+    }
+  } catch (e) {
+    const error = e instanceof Error ? e : new Error(String(e));
+    error.scenarioDetails = collect();
+    throw error;
   }
 }
 
@@ -463,7 +544,15 @@ async function assertGatesClosed(dir) {
   }
 }
 
-function writeReport(report) {
+function writeReport(rawReport, userDir) {
+  const secrets = [];
+  try {
+    const lms = readJson(lmsPath(userDir));
+    for (const u of lms?.users ?? []) if (typeof u.password === 'string') secrets.push(u.password);
+  } catch {
+    /* LMS 파일을 읽지 못해도 기본 마스킹을 적용한다 */
+  }
+  const report = redactReport(rawReport, secrets);
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const dir = join(ROOT, 'reports');
   mkdirSync(dir, { recursive: true });
@@ -493,7 +582,21 @@ function writeReport(report) {
     lines.push(`- 판정: ${s.ok ? 'PASS' : 'FAIL'}`);
     lines.push(`- 작업 상태: ${s.status ?? '-'}`);
     lines.push(`- 근거: ${s.verdict || s.error || '-'}`);
+    if (s.error && s.verdict) lines.push(`- 오류: ${s.error}`);
+    if (s.note) lines.push(`- 작업 메모: ${s.note}`);
+    if (s.credentialPrecheck) lines.push(`- 가상 계정 사전 검증: ${s.credentialPrecheck.ok ? '성공' : '실패'} / ${s.credentialPrecheck.message}`);
+    if (typeof s.modelCalls === 'number') lines.push(`- 작업 호출 수: 모델 ${s.modelCalls}회 / 도구 ${s.toolCalls ?? 0}회`);
+    if (s.lms) {
+      const state = !s.lms.readable ? '읽기 실패' : s.lms.enrolled ? '신청됨' : '미신청';
+      lines.push(`- 모의 LMS 신청 상태: ${s.lms.courseId ?? '-'} ${state}`);
+      lines.push(`- 모의 LMS 신청 목록: ${s.lms.enrollments.map((e) => `${e.userId} ${e.courseId}`).join(', ') || '없음'}`);
+    }
     if (s.approvals?.length) lines.push(`- 승인 처리: ${s.approvals.join(' | ')}`);
+    else if (s.eventLog) lines.push('- 승인 처리: 없음');
+    if (s.eventLog?.length) {
+      lines.push('', '#### 실행 기록', '');
+      for (const e of s.eventLog) lines.push(`- ${e.at ? `${e.at} ` : ''}${e.type ? `[${e.type}] ` : ''}${String(e.summary).replace(/\r?\n/g, ' ')}`);
+    }
     lines.push('');
   }
   if (report.error) lines.push(`오류: ${report.error}`, '');
@@ -544,8 +647,8 @@ async function main() {
         console.log(`ok   시나리오 ${id} ${row.status}`);
       } catch (e) {
         const error = e instanceof Error ? e.message : String(e);
-        report.scenarios.push({ id, ok: false, error });
-        console.log(`FAIL 시나리오 ${id}: ${error}`);
+        report.scenarios.push({ ...(e && typeof e === 'object' && e.scenarioDetails ? e.scenarioDetails : {}), id, ok: false, error });
+        console.log(`FAIL 시나리오 ${id}: ${redactReport(error)}`);
         throw e;
       }
     }
@@ -596,9 +699,9 @@ async function main() {
     report.ok = false;
   }
   report.finishedAt = new Date().toISOString();
-  const paths = writeReport(report);
+  const paths = writeReport(report, dir);
   console.log(`보고서: ${paths.mdPath}`);
-  console.log(report.ok ? 'M1 통합 시험 PASS' : `M1 통합 시험 FAIL: ${report.error}`);
+  console.log(report.ok ? 'M1 통합 시험 PASS' : `M1 통합 시험 FAIL: ${redactReport(report.error)}`);
   process.exit(report.ok ? 0 : 1);
 }
 
