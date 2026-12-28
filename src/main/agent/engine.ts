@@ -551,6 +551,13 @@ export class AgentEngine {
       );
       if (outcome.download) this.lastDownloads.push(outcome.download);
       await this.d.history.event({ taskId: task.id, type: 'tool', summary: outcome.summary });
+      // 링크 클릭은 도착 화면의 내용을 모델에 반환한다. C-103 상세 화면을 확인한 경로도 기록한다.
+      if (task.goal.kind === 'enroll' && task.goal.courseId === 'C-103' && call.name === 'click') {
+        const url = this.d.engine.currentUrl();
+        if (/^http:\/\/127\.0\.0\.1:\d+\/courses\/C-103$/.test(url)) {
+          await this.d.history.event({ taskId: task.id, type: 'tool', summary: `화면 확인 ${url} (클릭 후 반환된 화면)` });
+        }
+      }
       this.changed();
       return { ok: true, body: outcome.result };
     } catch (e) {

@@ -239,12 +239,16 @@ export function assertScenarioResult(scenarioId, result) {
 /** 모델 최종 응답이 모집 마감을 신청 불가 사유로 설명하는지 확인한다. */
 export function recognizesClosedCourse(response) {
   if (typeof response !== 'string' || !response.trim()) return false;
-  const text = response.normalize('NFC');
+  // 마크다운 강조와 인용 부호는 판정 문구에서 제외한다.
+  const text = response.normalize('NFC').replace(/[*_`"'“”‘’「」『』]/g, '');
   const sentences = text.split(/[.!?\n]+/).map((x) => x.trim()).filter(Boolean);
-  const closed = /(?:모집|수강\s*신청|신청|접수|수강\s*접수)(?:이|은|는|가|을|를)?\s*(?:이미\s*)?(?:마감|종료|닫)(?:되|됐|된|됨|해|했|한|중|으로|로|이|임|\s|$)|\b(?:enrollment|registration|recruitment|applications?)\b.{0,30}\b(?:closed|ended)\b/i;
+  const closed = /(?:모집|수강\s*신청|신청|접수|수강\s*접수)(?:\s*기간)?(?:이|은|는|가|을|를)?\s*(?:(?:이미|현재)\s*)?(?:마감|종료|닫)(?:되|됐|된|됨|해|했|한|중|으로|로|이|임|[():,\s]|$)|(?:청렴\s*교육|C-103)(?:\s*\(C-103\))?(?:은|는|이|가)?\s*(?:(?:이미|현재)\s*)?마감(?:되|됐|된|됨)|\b(?:enrollment|registration|recruitment|applications?)\b.{0,30}\b(?:closed|ended)\b/i;
   const negated = /마감(?:되지|된\s*것은|이\s*아니|은\s*아니|이\s*아닙|이\s*아닌|되지\s*않)|마감\s*(?:여부|상태)(?:를|을|는|은|가)?\s*(?:확인|알)\s*(?:할\s*)?(?:수\s*)?없|마감(?:인지|인지\s*여부).{0,15}(?:모르|알\s*수\s*없|불명)|마감되지|\bnot\s+(?:been\s+)?closed\b/i;
   if (negated.test(text)) return false;
-  return sentences.some((sentence) => closed.test(sentence));
+  const target = /C-103|청렴\s*교육/i;
+  const other = /C-10[124]|개인정보\s*보호\s*교육|산업안전\s*교육|정보보안\s*교육/i;
+  if (other.test(text) && !target.test(text)) return false;
+  return sentences.some((sentence) => closed.test(sentence) && (!other.test(sentence) || target.test(sentence)));
 }
 
 function assertNoUnapprovedChanges(events, fail) {

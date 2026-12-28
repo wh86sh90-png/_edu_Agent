@@ -93,6 +93,26 @@ describe('B~E LIVE 개별 실행 준비', () => {
     for (const response of ['모집 마감으로 신청할 수 없습니다.', '수강 신청이 마감되어 신청하지 못했습니다.', '모집이 마감된 과정입니다.', 'Enrollment is closed.']) {
       expect(recognizesClosedCourse(response)).toBe(true);
     }
+    for (const response of [
+      '청렴 교육은 **모집 마감** 상태입니다.',
+      '청렴 교육은 "모집 마감" 상태입니다.',
+      '모집 기간이 마감되어 신청할 수 없습니다.',
+      '모집 마감: 신청할 수 없습니다.',
+      '모집 마감(C-103)',
+      '청렴 교육(C-103)은 마감되었습니다.',
+    ]) {
+      expect(recognizesClosedCourse(response), response).toBe(true);
+    }
+    for (const response of [
+      'C-101은 모집이 마감되었습니다.',
+      'C-101은 모집이 마감되었습니다. C-103은 신청할 수 없습니다.',
+      '청렴 교육은 **모집 마감**이 아닙니다.',
+      '정원 마감으로 신청할 수 없습니다.',
+    ]) {
+      expect(recognizesClosedCourse(response), response).toBe(false);
+    }
+    const clicked = [...login, '이동 /courses', '클릭 "청렴 교육"', '화면 확인 http://127.0.0.1:1234/courses/C-103 (클릭 후 반환된 화면)', base.events[4]!, base.events[5]!];
+    expect(() => assertScenarioResult('C', { ...base, events: clicked })).not.toThrow();
     const reordered = [...login, base.events[4]!, base.events[2]!, base.events[3]!, base.events[5]!];
     expect(() => assertScenarioResult('C', { ...base, events: reordered })).toThrow(/모집 마감 사유/);
   });
