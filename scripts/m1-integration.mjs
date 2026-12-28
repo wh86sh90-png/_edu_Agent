@@ -3,7 +3,7 @@
 // 브라우저는 모델/스크립트 모델이 조작하고, 이 스크립트는 Test Lab 화면만 누른다.
 // 사용: npm run build && node scripts/m1-integration.mjs
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync, readlinkSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync, readlinkSync, readdirSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createRequire } from 'node:module';
@@ -11,6 +11,7 @@ import { chromium } from 'playwright-core';
 import {
   LIVE_API_GATE,
   LIVE_M1_GATE,
+  LIVE_RUN_LIMITS,
   M1_MAX_COST_USD,
   M1_MAX_REQUESTS,
   SCENARIO_PLAN,
@@ -20,6 +21,7 @@ import {
   assertLiveAllowed,
   assertLiveBudgetPresent,
   assertLiveScenario,
+  assertRemainingLiveBudget,
   assertBothGatesClosed,
   assertOpenAiKeySaved,
   assertScenarioResult,
@@ -43,7 +45,7 @@ const mode = args.live ? 'live' : 'mock';
 let earlyError = '';
 try {
   assertLiveAllowed({ live: args.live, platform: process.platform, env: process.env });
-  assertLiveScenario(args.live, args.scenario);
+  assertLiveScenario(args.live, args.scenario, process.env);
 } catch (e) {
   earlyError = e instanceof Error ? e.message : String(e);
 }
@@ -138,6 +140,12 @@ function resetLmsOnly(dir) {
 function childEnv(forceClosed = false) {
   const env = { ...process.env };
   delete env.ELECTRON_RENDERER_URL;
+  delete env.AI_LAB_M1_RUN_LIMIT;
+  delete env.AI_LAB_M1_MOCK_CONTROL;
+  if (mode === 'mock' && !forceClosed) env.AI_LAB_M1_MOCK_CONTROL = '1';
+  if (mode === 'live' && !forceClosed && LIVE_RUN_LIMITS[args.scenario]) {
+    env.AI_LAB_M1_RUN_LIMIT = String(LIVE_RUN_LIMITS[args.scenario]);
+  }
   if (mode === 'mock' || forceClosed) {
     env.AI_LAB_ALLOW_API = '';
     env.AI_LAB_ALLOW_M1_LIVE = '';
@@ -360,27 +368,72 @@ async function clickPanel(page, name) {
   await page.locator('.agent-panel').getByRole('button', { name, exact: true }).click();
 }
 
-async function exerciseControl(page, notes) {
-  const deadline = Date.now() + 60_000;
+async function waitForControlState(page, predicate, message) {
+  const deadline = Date.now() + 15_000;
   while (Date.now() < deadline) {
     const snap = await statusOf(page);
-    const st = snap.status?.task?.status;
-    if (st === 'RUNNING' || st === 'WAITING_APPROVAL') break;
-    if (['SUCCEEDED', 'FAILED', 'STOPPED', 'BUDGET_EXHAUSTED'].includes(st)) return;
-    await sleep(300);
+    if (snap.status && predicate(snap.status)) return snap.status;
+    await sleep(100);
   }
-  await clickPanel(page, '일시정지');
-  await sleep(500);
-  let snap = await statusOf(page);
-  notes.push(`일시정지 후 상태 ${snap.status?.task?.status ?? '없음'}`);
-  await clickPanel(page, '재개');
-  await sleep(400);
+  throw new Error(message);
+}
+
+async function exerciseControl(page, dir, notes, details) {
+  const control = { taken: false, unchanged: false, released: false };
+  details.control = control;
   await clickPanel(page, '제어권 인수');
-  await sleep(500);
-  snap = await statusOf(page);
-  notes.push(`제어권 인수 후 상태 ${snap.status?.task?.status ?? '없음'}`);
+  const taken = await waitForControlState(
+    page,
+    (s) => s.task?.status === 'USER_CONTROL' && s.browser === 'user' && (s.events ?? []).some((e) => e.summary.startsWith('USER_CONTROL:')),
+    '시나리오 D: 사용자 제어권 인수를 확인하지 못했습니다.',
+  );
+  control.taken = true;
+  notes.push('제어권 인수 후 상태 USER_CONTROL / 브라우저 user');
+
+  const activity = () => JSON.stringify({
+    events: persistedEvents(dir).filter((e) => e.taskId === taken.task.id).map((e) => [e.type, e.summary]),
+    enrollments: readJson(lmsPath(dir))?.enrollments ?? null,
+    requests: readBudget(dir).requests,
+  });
+  const before = activity();
+  await sleep(1_000);
+  const held = await statusOf(page);
+  if (held.status?.task?.status !== 'USER_CONTROL' || held.status?.browser !== 'user' || activity() !== before) {
+    throw new Error('시나리오 D: 사용자 제어 중 에이전트 또는 LMS 상태가 변경되었습니다.');
+  }
+  control.unchanged = true;
+  notes.push('사용자 제어 중 1초 동안 실행 기록·API 호출·LMS 신청 상태 변경 없음');
+
   await clickPanel(page, '제어권 반환');
-  await sleep(400);
+  await waitForControlState(
+    page,
+    (s) => (s.events ?? []).some((e) => e.summary.startsWith('RUNNING: 제어권이 반환되어')),
+    '시나리오 D: 제어권 반환을 확인하지 못했습니다.',
+  );
+  control.released = true;
+  notes.push('제어권 반환 확인');
+}
+
+function downloadFiles(dir) {
+  const path = join(dir, 'agent', 'downloads');
+  return existsSync(path) ? readdirSync(path) : [];
+}
+
+function verifyNewCertificate(dir, previous) {
+  const old = new Set(previous);
+  for (const name of downloadFiles(dir)) {
+    if (old.has(name) || !name.endsWith('-certificate-C-104.pdf')) continue;
+    try {
+      const data = readFileSync(join(dir, 'agent', 'downloads', name));
+      const text = data.toString('latin1');
+      if (text.startsWith('%PDF-') && text.includes('(Course: C-104)') && text.includes('(User: EMP-0001)') && text.includes('%%EOF')) {
+        return { fileName: name, bytes: data.length, courseId: 'C-104' };
+      }
+    } catch {
+      /* 읽을 수 없는 파일은 성공 근거로 사용하지 않는다 */
+    }
+  }
+  return null;
 }
 
 function persistedTasks(dir) {
@@ -456,15 +509,23 @@ async function runScenario(dir, scenarioId) {
         assertOpenAiKeySaved(first.apiEnv);
       }
       await ensureVirtualCredentials(app.page, first.env, details);
+      const previousDownloads = downloadFiles(dir);
       started = true;
       await startScenario(app.page, scenarioId);
       const timeoutMs = mode === 'live' ? 6 * 60_000 : 90_000;
       const deadline = Date.now() + timeoutMs;
-      let controlDone = scenarioId !== 'D' || mode !== 'live';
+      let controlDone = scenarioId !== 'D';
       while (Date.now() < deadline) {
         last = await statusOf(app.page);
         const pending = last.status?.pendingApproval;
-        if (pending) {
+        const current = last.status;
+        const loggedIn = current?.task && !previousTaskIds.includes(current.task.id) && (current.events ?? []).some((e) => e.summary === '로그인 성공');
+        const enrollmentPending = pending && /수강 신청/.test(pending.subject.action);
+        if (!controlDone && loggedIn && enrollmentPending) {
+          await exerciseControl(app.page, dir, notes, details);
+          controlDone = true;
+          continue;
+        } else if (pending) {
           const action = approvalAction(scenarioId, bannerOf(pending), mode);
           if (action === 'approve' || action === 'reject') {
             if (action === 'approve' && /수강 신청/.test(pending.subject.action)) {
@@ -474,13 +535,10 @@ async function runScenario(dir, scenarioId) {
             await app.page.locator('.agent-panel .banner').getByRole('button', { name: action === 'approve' ? '승인' : '거부' }).click();
             notes.push(`${action === 'approve' ? '승인' : '거부'}: ${pending.subject.action} / ${pending.subject.target}`);
           }
-        } else if (!controlDone && ['RUNNING', 'PAUSED', 'USER_CONTROL'].includes(last.status?.task?.status)) {
-          await exerciseControl(app.page, notes);
-          controlDone = true;
         }
         const st = last.status?.task?.status;
         if (st && ['SUCCEEDED', 'FAILED', 'STOPPED', 'BUDGET_EXHAUSTED'].includes(st) && !last.status.busy) break;
-        await sleep(400);
+        await sleep(scenarioId === 'D' && !controlDone ? 100 : 400);
       }
       last = await statusOf(app.page);
       const task = last.status?.task;
@@ -490,6 +548,7 @@ async function runScenario(dir, scenarioId) {
       if (!controlDone) notes.push('제어권 확인을 작업 종료 전에 수행하지 못했습니다');
       const lms = readJson(lmsPath(dir));
       const pdfCourseIds = (last.status.downloads ?? []).filter((d) => d.isPdf).map((d) => d.courseId);
+      if (scenarioId === 'E') details.certificate = verifyNewCertificate(dir, previousDownloads);
       const result = {
         mode,
         status: task.status,
@@ -500,6 +559,8 @@ async function runScenario(dir, scenarioId) {
         enrollApproved,
         events: (last.status.events ?? []).map((e) => e.summary),
         usage: last.status.apiUsage,
+        control: details.control,
+        pdfFileVerified: Boolean(details.certificate),
       };
       assertScenarioResult(scenarioId, result);
       return {
@@ -573,6 +634,9 @@ function writeReport(rawReport, userDir) {
     `- API 게이트: ${report.apiGateClosed ? '닫힘 확인' : '닫힘 확인 실패'}`,
     `- M1 사용량 전: ${report.budgetBefore.requests}회 / 입력 ${report.budgetBefore.inputTokens} / 출력 ${report.budgetBefore.outputTokens} / $${report.budgetBefore.costUsd.toFixed(4)}`,
     `- M1 사용량 후: ${report.budgetAfter.requests}회 / 입력 ${report.budgetAfter.inputTokens} / 출력 ${report.budgetAfter.outputTokens} / $${report.budgetAfter.costUsd.toFixed(4)} (상한 ${M1_MAX_REQUESTS}회 / $${M1_MAX_COST_USD.toFixed(2)})`,
+    `- 이번 실행 사용량: ${report.budgetAfter.requests - report.budgetBefore.requests}회 / $${(report.budgetAfter.costUsd - report.budgetBefore.costUsd).toFixed(6)}`,
+    `- 잔여 허용량: ${Math.max(0, M1_MAX_REQUESTS - report.budgetAfter.requests)}회 / $${Math.max(0, M1_MAX_COST_USD - report.budgetAfter.costUsd).toFixed(6)}`,
+    ...(mode === 'live' && LIVE_RUN_LIMITS[args.scenario] ? [`- 이번 시나리오 호출 상한: ${LIVE_RUN_LIMITS[args.scenario]}회`] : []),
     ``,
     `## 시나리오`,
     ``,
@@ -591,6 +655,8 @@ function writeReport(rawReport, userDir) {
       lines.push(`- 모의 LMS 신청 상태: ${s.lms.courseId ?? '-'} ${state}`);
       lines.push(`- 모의 LMS 신청 목록: ${s.lms.enrollments.map((e) => `${e.userId} ${e.courseId}`).join(', ') || '없음'}`);
     }
+    if (s.control) lines.push(`- 제어권 확인: 인수 ${s.control.taken ? '확인' : '미확인'} / 인수 중 변경 없음 ${s.control.unchanged ? '확인' : '미확인'} / 반환 ${s.control.released ? '확인' : '미확인'}`);
+    if (s.certificate) lines.push(`- 이수증 파일: ${s.certificate.fileName} / ${s.certificate.courseId} / ${s.certificate.bytes}바이트`);
     if (s.approvals?.length) lines.push(`- 승인 처리: ${s.approvals.join(' | ')}`);
     else if (s.eventLog) lines.push('- 승인 처리: 없음');
     if (s.eventLog?.length) {
@@ -637,6 +703,7 @@ async function main() {
     if (mode === 'live') report.budgetBefore = assertLiveBudgetPresent(readBudgetRaw(dir));
     else report.budgetBefore = readBudget(dir);
     assertBudgetWithinCap(report.budgetBefore);
+    if (mode === 'live') assertRemainingLiveBudget(args.scenario, report.budgetBefore);
     if (mode === 'live' && (report.budgetBefore.requests >= M1_MAX_REQUESTS || report.budgetBefore.costUsd >= M1_MAX_COST_USD)) {
       throw new Error('누적 예산이 상한에 도달해 LIVE 를 시작하지 않습니다');
     }

@@ -246,7 +246,9 @@ export class AgentRuntime {
       if (!this.lms || !this.engine || !this.history) throw new Error('에이전트가 준비되지 않았습니다');
       if (!(await this.credentials.saved())) throw new Error('가상 계정 자격증명을 먼저 저장하세요');
       const scenario = SCENARIOS[id as ScenarioId];
-      const agent = this.attach(new ScriptedModelClient(scenario.steps), 'scripted-mock');
+      // 통합 시험 D 는 신청 승인 대기 중 제어권을 인수한다. 반환 후 새 화면에서 한 번 다시 진행한다.
+      const retry = id === 'D' && process.env.AI_LAB_M1_MOCK_CONTROL === '1' ? { from: 3, after: 6 } : undefined;
+      const agent = this.attach(new ScriptedModelClient(scenario.steps, retry), 'scripted-mock');
       await agent.start(scenario.request, scenario.goal, scenario.id);
     } finally {
       this.starting = false;

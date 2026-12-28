@@ -182,6 +182,7 @@ export class AgentEngine {
     this.abort?.abort();
     this.d.engine.clearStateGrant();
     this.pending?.resolve(false);
+    this.pending = null;
     // 빈 페이지로 끊으면 직후 판정 이동이 실패할 수 있다. 참조만 폐기하고, 진행 중 브라우저 작업이 끝난 뒤 재조회한다.
     this.d.engine.invalidate();
     await this.settleBrowser();
@@ -207,6 +208,7 @@ export class AgentEngine {
     this.d.engine.clearStateGrant();
     await this.d.engine.interrupt();
     this.pending?.resolve(false);
+    this.pending = null;
     this.pauseWaiters.splice(0).forEach((r) => r());
     const until = Date.now() + 8_000;
     while (this.running && Date.now() < until) await new Promise((r) => setTimeout(r, 30));
@@ -220,6 +222,7 @@ export class AgentEngine {
     this.abort?.abort();
     this.d.engine.clearStateGrant();
     this.pending?.resolve(false);
+    this.pending = null;
     // 제어권을 넘기기 전에 에이전트 권한으로 LMS 를 다시 읽는다. 넘긴 뒤에는 화면을 유지한다.
     if (this.current) this.current.status = 'USER_CONTROL';
     if (this.d.engine.getState() === 'agent') this.d.engine.invalidate();
@@ -278,6 +281,7 @@ export class AgentEngine {
     this.abort?.abort();
     this.d.engine.clearStateGrant();
     this.pending?.resolve(false);
+    this.pending = null;
     this.pauseWaiters.splice(0).forEach((r) => r());
     void this.d.engine.interrupt();
   }
