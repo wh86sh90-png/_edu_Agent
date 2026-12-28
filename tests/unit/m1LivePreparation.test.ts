@@ -42,19 +42,21 @@ describe('B~E LIVE 개별 실행 준비', () => {
     expect(() => assertRemainingLiveBudget('E', { requests: 96, costUsd: 0.2 })).toThrow();
   });
 
-  it('D LIVE 는 누적 96회, $0.010987에서만 시작한다', () => {
-    const base = { version: 1, requests: 96, catalogRequests: 0, costMicroUsd: 10987, inputTokens: 101467, outputTokens: 1562, unsettled: 0, reservations: {} };
+  it('D LIVE 재시험은 누적 104회, $0.011975에서만 시작한다', () => {
+    const base = { version: 1, requests: 104, catalogRequests: 0, costMicroUsd: 11975, inputTokens: 101467, outputTokens: 1562, unsettled: 0, reservations: {} };
     const raw = JSON.stringify(base);
     expect(() => assertDLiveStartBudget(raw)).not.toThrow();
     expect(JSON.parse(raw)).toEqual(base);
     expect(() => assertDLiveStartBudget(null)).toThrow();
     expect(() => assertDLiveStartBudget('invalid')).toThrow();
     for (const change of [
-      { requests: 95 },
-      { requests: 97 },
+      { requests: 96, costMicroUsd: 10987 },
+      { requests: 103 },
+      { requests: 105 },
       { requests: 112 },
-      { costMicroUsd: 10986 },
-      { costMicroUsd: 10988 },
+      { requests: 120 },
+      { costMicroUsd: 11974 },
+      { costMicroUsd: 11976 },
       { unsettled: 1 },
       { reservations: { pending: 100 } },
     ]) {

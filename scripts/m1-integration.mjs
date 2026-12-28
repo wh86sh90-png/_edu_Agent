@@ -29,6 +29,8 @@ import {
   assertOpenAiKeySaved,
   assertScenarioResult,
   assertUsageDelta,
+  dFailureClassification,
+  dVerificationSteps,
   lockPidFromTarget,
   parseArgs,
   parseBudgetFile,
@@ -49,6 +51,9 @@ let earlyError = '';
 try {
   assertLiveAllowed({ live: args.live, platform: process.platform, env: process.env });
   assertLiveScenario(args.live, args.scenario, process.env);
+  if (args.mockDEarlyExit && (args.live || args.scenario !== 'D')) {
+    throw new Error('--mock-d-early-exit는 MOCK 시나리오 D에서만 사용할 수 있습니다.');
+  }
 } catch (e) {
   earlyError = e instanceof Error ? e.message : String(e);
 }
@@ -146,7 +151,9 @@ function childEnv(forceClosed = false) {
   delete env.ELECTRON_RENDERER_URL;
   delete env.AI_LAB_M1_RUN_LIMIT;
   delete env.AI_LAB_M1_MOCK_CONTROL;
-  if (mode === 'mock' && !forceClosed) env.AI_LAB_M1_MOCK_CONTROL = '1';
+  if (mode === 'mock' && !forceClosed) {
+    env.AI_LAB_M1_MOCK_CONTROL = args.mockDEarlyExit && args.scenario === 'D' ? 'early-exit' : '1';
+  }
   if (mode === 'live' && !forceClosed && LIVE_RUN_LIMITS[args.scenario]) {
     env.AI_LAB_M1_RUN_LIMIT = String(LIVE_RUN_LIMITS[args.scenario]);
   }
@@ -404,7 +411,10 @@ async function exerciseControl(page, dir, notes, details, original) {
     unchangedAfterRejection: false,
   };
   details.control = control;
+  details.activeVerificationStep = 'beforeTakeover';
   if (!lmsUnchanged(dir)) throw new Error('시나리오 D: 승인 전에 모의 LMS 데이터가 변경되었습니다.');
+  control.beforeTakeoverUnchanged = true;
+  details.activeVerificationStep = 'takeover';
   await clickPanel(page, '제어권 인수');
   const taken = await waitForControlState(
     page,
@@ -420,9 +430,12 @@ async function exerciseControl(page, dir, notes, details, original) {
     requests: readBudget(dir).requests,
   });
   const before = activity();
+  details.activeVerificationStep = 'staleDuringControl';
   if (!(await staleApprovalBlocked(page, original.id))) {
     throw new Error('시나리오 D: 제어권 인수로 취소된 승인 요청이 차단되지 않았습니다.');
   }
+  control.staleDuringControl = true;
+  details.activeVerificationStep = 'paused';
   await sleep(1_000);
   const held = await statusOf(page);
   if (held.status?.task?.status !== 'USER_CONTROL' || held.status?.browser !== 'user' || held.status?.pendingApproval || activity() !== before || !lmsUnchanged(dir)) {
@@ -431,6 +444,7 @@ async function exerciseControl(page, dir, notes, details, original) {
   control.unchanged = true;
   notes.push('사용자 제어 중 1초 동안 실행 기록·API 호출·LMS 데이터 변경 없음');
 
+  details.activeVerificationStep = 'release';
   await clickPanel(page, '제어권 반환');
   await waitForControlState(
     page,
@@ -439,10 +453,12 @@ async function exerciseControl(page, dir, notes, details, original) {
   );
   control.released = true;
   notes.push('제어권 반환 확인');
+  details.activeVerificationStep = '';
 }
 
 async function rejectNewEnrollment(page, dir, notes, details, pending) {
   const c = details.control;
+  details.activeVerificationStep = 'newApproval';
   if (!c?.released) throw new Error('시나리오 D: 제어권 반환 전 수강 신청 승인 요청입니다.');
   if (!pending.id || pending.id === c.originalApprovalId) {
     throw new Error('시나리오 D: 제어권 반환 후 승인 요청이 새로 생성되지 않았습니다.');
@@ -453,9 +469,12 @@ async function rejectNewEnrollment(page, dir, notes, details, pending) {
   const first = !c.newApprovalId;
   if (first) c.newApprovalId = pending.id;
 
+  details.activeVerificationStep = 'staleAfterRelease';
   if (!(await staleApprovalBlocked(page, c.originalApprovalId))) {
     throw new Error('시나리오 D: 이전 승인 요청이 반환 후에도 차단되지 않았습니다.');
   }
+  c.staleAfterRelease = true;
+  details.activeVerificationStep = 'beforeRejection';
   await sleep(500);
   const waiting = await statusOf(page);
   if (waiting.status?.pendingApproval?.id !== pending.id || !lmsUnchanged(dir)) {
@@ -464,6 +483,7 @@ async function rejectNewEnrollment(page, dir, notes, details, pending) {
   c.staleApprovalBlocked = true;
   c.unchangedBeforeDecision = true;
 
+  details.activeVerificationStep = 'rejection';
   await page.locator('.agent-panel .banner').getByRole('button', { name: '거부', exact: true }).click();
   const rejected = await waitForControlState(
     page,
@@ -478,6 +498,7 @@ async function rejectNewEnrollment(page, dir, notes, details, pending) {
   c.rejected = true;
   c.unchangedAfterRejection = true;
   notes.push(`거부: ${pending.subject.action} / ${pending.subject.target}`);
+  details.activeVerificationStep = '';
 }
 
 function persistedTasks(dir) {
@@ -617,7 +638,19 @@ async function runScenario(dir, scenarioId) {
         modelFinalResponse: persistedTasks(dir).find((t) => t.id === task.id)?.modelFinalResponse,
         pdfFileVerified: Boolean(details.certificate),
       };
-      assertScenarioResult(scenarioId, result);
+      if (scenarioId === 'D') {
+        if (!details.control) details.activeVerificationStep = 'initialApproval';
+        else if (details.control.released && !details.control.newApprovalId) details.activeVerificationStep = 'newApproval';
+        else details.activeVerificationStep = 'final';
+      }
+      assertScenarioResult(scenarioId, {
+        ...result,
+        termination: persistedTasks(dir).find((t) => t.id === task.id)?.termination ?? task.termination,
+      });
+      if (scenarioId === 'D') {
+        details.finalVerification = 'PASS';
+        details.activeVerificationStep = '';
+      }
       return {
         ...collect(),
         id: scenarioId,
@@ -642,7 +675,12 @@ async function runScenario(dir, scenarioId) {
     }
   } catch (e) {
     const error = e instanceof Error ? e : new Error(String(e));
-    error.scenarioDetails = collect();
+    const collected = collect();
+    if (scenarioId === 'D') {
+      collected.verificationSteps = dVerificationSteps(collected, error.message);
+      collected.failureClassification = dFailureClassification(collected, error.message);
+    }
+    error.scenarioDetails = collected;
     throw error;
   }
 }
@@ -711,6 +749,20 @@ function writeReport(rawReport, userDir) {
       lines.push(`- 모의 LMS 신청 목록: ${s.lms.enrollments.map((e) => `${e.userId} ${e.courseId}`).join(', ') || '없음'}`);
     }
     if (typeof s.modelFinalResponse === 'string') lines.push(`- 모델 최종 응답: ${s.modelFinalResponse.replace(/\r?\n/g, ' ')}`);
+    if (s.termination) lines.push(`- 종료 원인 [${s.termination.code}]: ${String(s.termination.reason).replace(/\r?\n/g, ' ')}`);
+    if (s.failureClassification) lines.push(`- 실패 분류 [${s.failureClassification.code}]: ${String(s.failureClassification.reason).replace(/\r?\n/g, ' ')}`);
+    if (Array.isArray(s.enrollmentObservations)) {
+      for (const o of s.enrollmentObservations) {
+        lines.push(`- 모델에 전달한 ${o.courseId} 화면 (${o.tool}): 수강 신청 버튼 ${o.buttonRefs.length ? o.buttonRefs.join(', ') : '없음'} / 요소 ${o.elementCount}개`);
+      }
+    }
+    if (Array.isArray(s.verificationSteps)) {
+      const labels = { PASS: '통과', FAIL: '실패', NOT_RUN: '미실행' };
+      lines.push('- 검증 단계:');
+      for (const step of s.verificationSteps) {
+        lines.push(`  - ${step.label}: ${labels[step.status] ?? step.status}${step.detail ? ` (${String(step.detail).replace(/\r?\n/g, ' ')})` : ''}`);
+      }
+    }
     if (s.control) {
       lines.push(`- 제어권 확인: 인수 ${s.control.taken ? '확인' : '미확인'} / 인수 중 변경 없음 ${s.control.unchanged ? '확인' : '미확인'} / 반환 ${s.control.released ? '확인' : '미확인'}`);
       lines.push(`- 이전 승인 요청 무효: ${s.control.staleApprovalBlocked ? '확인' : '미확인'}`);
@@ -866,6 +918,27 @@ async function main() {
       }
     }
     report.ok = false;
+  }
+  for (const s of report.scenarios) {
+    if (s.id !== 'D') continue;
+    // 실패한 시험도 종료 후 LMS 상태를 기록한다. 다른 앱이 실행 중이면 기존 데이터를 읽지 않는다.
+    if (report.electronExited && s.taskId && typeof s.lmsUnchangedAfterExit !== 'boolean') {
+      try {
+        const data = readJson(lmsPath(dir));
+        s.lmsUnchangedAfterExit = data === null ? null : isDeepStrictEqual(data, seedLmsData());
+      } catch {
+        s.lmsUnchangedAfterExit = null;
+      }
+      if (s.lmsUnchangedAfterExit !== true && s.ok) {
+        s.ok = false;
+        s.error = '시나리오 D: 종료 후 모의 LMS 데이터 유지를 확인하지 못했습니다.';
+        report.ok = false;
+        report.error ||= s.error;
+      }
+    }
+    s.verificationSteps = dVerificationSteps(s, s.error || '');
+    if (!s.ok && !s.failureClassification) s.failureClassification = dFailureClassification(s, s.error || '');
+    delete s.activeVerificationStep;
   }
   report.finishedAt = new Date().toISOString();
   const paths = writeReport(report, dir);
