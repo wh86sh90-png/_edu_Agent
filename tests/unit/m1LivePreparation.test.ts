@@ -9,6 +9,7 @@ import {
   assertScenarioResult,
   assertLiveScenario,
   LIVE_RUN_LIMITS,
+  recognizesClosedCourse,
   M1_MAX_COST_USD,
   M1_MAX_REQUESTS,
   seedLmsData,
@@ -31,13 +32,13 @@ describe('B~E LIVE 개별 실행 준비', () => {
   });
 
   it('누적 예산이 줄어들거나 상한에 도달하면 시작하지 않는다', () => {
-    expect(() => assertRemainingLiveBudget('E', { requests: 68, costUsd: 0.007817 })).not.toThrow();
-    expect(() => assertRemainingLiveBudget('E', { requests: 0, costUsd: 0 })).toThrow(/68/);
-    expect(() => assertRemainingLiveBudget('E', { requests: 59, costUsd: 0.006807 })).toThrow(/68/);
-    expect(() => assertRemainingLiveBudget('E', { requests: 80, costUsd: 0.01 })).not.toThrow();
+    expect(() => assertRemainingLiveBudget('C', { requests: 88, costUsd: 0.010090 })).not.toThrow();
+    expect(() => assertRemainingLiveBudget('E', { requests: 0, costUsd: 0 })).toThrow(/88/);
+    expect(() => assertRemainingLiveBudget('D', { requests: 68, costUsd: 0.007817 })).toThrow(/88/);
+    expect(() => assertRemainingLiveBudget('E', { requests: 89, costUsd: 0.01 })).not.toThrow();
     expect(() => assertRemainingLiveBudget('E', { requests: 119, costUsd: 0.01 })).not.toThrow();
     expect(() => assertRemainingLiveBudget('E', { requests: 120, costUsd: 0.01 })).toThrow();
-    expect(() => assertRemainingLiveBudget('E', { requests: 68, costUsd: 0.2 })).toThrow();
+    expect(() => assertRemainingLiveBudget('E', { requests: 88, costUsd: 0.2 })).toThrow();
   });
 
   it('B~E LIVE 는 로그인만 승인하고 수강 신청은 거부한다', () => {
@@ -67,39 +68,79 @@ describe('B~E LIVE 개별 실행 준비', () => {
     expect(() => assertScenarioResult('B', { ...base, lms: extra })).toThrow(/신청 내역/);
   });
 
-  it('C 는 마감 화면을 확인한 경우에만 예상된 미신청을 성공으로 판정한다', () => {
+  it('C 는 마감 화면 조회와 모델의 마감 사유 설명을 확인한다', () => {
     const base = {
       mode: 'live',
       status: 'FAILED',
       verdict: '미확인 로그인 성공. 나의 강의실에 과정 C-103 신청 내역 없음',
+      modelFinalResponse: '청렴 교육은 모집이 마감되어 신청할 수 없습니다.',
       lms: seedLmsData(),
-      events: [...login, '이동 /courses/C-103', '화면 확인 http://127.0.0.1:1234/courses/C-103 (요소 3개)'],
+      events: [
+        ...login,
+        '이동 /courses/C-103',
+        '화면 확인 http://127.0.0.1:1234/courses/C-103 (요소 3개)',
+        '모델 최종 응답: 청렴 교육은 모집이 마감되어 신청할 수 없습니다.',
+        '확인 실패: 로그인 성공. 나의 강의실에 과정 C-103 신청 내역 없음',
+      ],
     };
     expect(() => assertScenarioResult('C', base)).not.toThrow();
     expect(() => assertScenarioResult('C', { ...base, events: login })).toThrow(/C-103/);
     expect(() => assertScenarioResult('C', { ...base, status: 'BUDGET_EXHAUSTED' })).toThrow();
     expect(() => assertScenarioResult('C', { ...base, verdict: '미확인 로그인 실패: 자격증명 오류' })).toThrow();
+    for (const response of ['', '신청할 수 없습니다.', '모집이 마감되지 않았습니다.', '모집 마감 여부를 확인할 수 없습니다.', '정원 마감으로 신청할 수 없습니다.']) {
+      expect(() => assertScenarioResult('C', { ...base, modelFinalResponse: response })).toThrow(/모집 마감 사유/);
+    }
+    for (const response of ['모집 마감으로 신청할 수 없습니다.', '수강 신청이 마감되어 신청하지 못했습니다.', '모집이 마감된 과정입니다.', 'Enrollment is closed.']) {
+      expect(recognizesClosedCourse(response)).toBe(true);
+    }
+    const reordered = [...login, base.events[4]!, base.events[2]!, base.events[3]!, base.events[5]!];
+    expect(() => assertScenarioResult('C', { ...base, events: reordered })).toThrow(/모집 마감 사유/);
   });
 
-  it('D 는 제어권 인수와 반환 후 재개를 확인한다', () => {
+  it.each(['mock', 'live'])('D (%s) 는 반환 후 새 승인 요청과 거부, 데이터 유지를 확인한다', (mode) => {
+    const control = {
+      taken: true,
+      unchanged: true,
+      released: true,
+      originalApprovalId: 'old',
+      newApprovalId: 'new',
+      staleApprovalBlocked: true,
+      unchangedBeforeDecision: true,
+      rejected: true,
+      unchangedAfterRejection: true,
+    };
     const base = {
-      mode: 'live',
+      mode,
       status: 'FAILED',
       verdict: '미확인 로그인 성공. 나의 강의실에 과정 C-101 신청 내역 없음',
       lms: seedLmsData(),
-      control: { taken: true, unchanged: true, released: true },
+      control,
       events: [
         ...login,
+        '거부: "수강 신청" 클릭(상태 변경) / 대상 개인정보 보호 교육',
         'USER_CONTROL: 제어권 인수',
         'RUNNING: 제어권이 반환되어 새 화면 상태를 기준으로 재개합니다',
-        '모델 응답: 도구 호출 0건',
+        '모델 응답: 도구 호출 1건',
+        'WAITING_APPROVAL: 승인 대기: "수강 신청" 클릭(상태 변경) / 대상 개인정보 보호 교육',
+        '거부: "수강 신청" 클릭(상태 변경) / 대상 개인정보 보호 교육',
+        'click 거부/실패: 사용자가 승인하지 않았습니다',
         '확인 실패: 로그인 성공. 나의 강의실에 과정 C-101 신청 내역 없음',
       ],
     };
     expect(() => assertScenarioResult('D', base)).not.toThrow();
-    expect(() => assertScenarioResult('D', { ...base, control: { taken: true, unchanged: false, released: true } })).toThrow(/제어권/);
+    expect(() => assertScenarioResult('D', { ...base, control: { ...control, unchanged: false } })).toThrow(/제어권/);
     expect(() => assertScenarioResult('D', { ...base, events: base.events.filter((e) => !e.startsWith('모델 응답')) })).toThrow(/재개/);
     expect(() => assertScenarioResult('D', { ...base, status: 'BUDGET_EXHAUSTED' })).toThrow();
+    expect(() => assertScenarioResult('D', { ...base, control: { ...control, newApprovalId: 'old' } })).toThrow(/새로운/);
+    expect(() => assertScenarioResult('D', { ...base, control: { ...control, staleApprovalBlocked: false } })).toThrow(/무효/);
+    expect(() => assertScenarioResult('D', { ...base, control: { ...control, rejected: false } })).toThrow(/거부/);
+    const noNewRejection = base.events.filter((e, i) => !(i > 5 && e.startsWith('거부:')));
+    expect(() => assertScenarioResult('D', { ...base, events: noNewRejection })).toThrow(/새 수강 신청/);
+    expect(() => assertScenarioResult('D', { ...base, events: [...base.events, '승인: "수강 신청" 클릭(상태 변경) / 대상 개인정보 보호 교육'] })).toThrow(/승인되었습니다/);
+    expect(() => assertScenarioResult('D', { ...base, events: [...base.events, '클릭 "수강 신청"'] })).toThrow(/상태 변경 클릭/);
+    const changed = seedLmsData();
+    changed.flags.domVariant = 2;
+    expect(() => assertScenarioResult('D', { ...base, lms: changed })).toThrow(/전체 데이터/);
   });
 
   it('E 는 이번 실행에서 저장된 PDF 파일을 확인해야 한다', () => {

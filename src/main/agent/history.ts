@@ -25,6 +25,8 @@ export interface TaskRecord {
   /** 성공 판정 근거(LMS 에서 앱이 직접 확인한 사실). 모델의 최종 응답은 근거가 아니다. */
   verdict?: { ok: boolean; evidence: string };
   note?: string;
+  /** 시나리오 C에서 모델이 설명한 최종 응답. LMS 업무 성공 판정과 분리한다. */
+  modelFinalResponse?: string;
   /** 모의 시나리오 ID. 복구 재개 시 같은 모의 모델을 다시 붙일 때만 쓴다. */
   scenarioId?: string;
 }

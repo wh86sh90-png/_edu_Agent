@@ -61,7 +61,18 @@ export function assertScenarioResult(
     pdfCourseIds?: Array<string | null>;
     enrollApproved?: boolean;
     events?: string[];
-    control?: { taken: boolean; unchanged: boolean; released: boolean };
+    control?: {
+      taken: boolean;
+      unchanged: boolean;
+      released: boolean;
+      originalApprovalId?: string;
+      newApprovalId?: string | null;
+      staleApprovalBlocked?: boolean;
+      unchangedBeforeDecision?: boolean;
+      rejected?: boolean;
+      unchangedAfterRejection?: boolean;
+    };
+    modelFinalResponse?: string;
     pdfFileVerified?: boolean;
   },
 ): void;
@@ -86,3 +97,4 @@ export function scenarioDetails(scenarioId: string, details: Record<string, unkn
 export const LIVE_SCENARIO_GATE: string;
 export const LIVE_RUN_LIMITS: Record<string, number>;
 export function assertRemainingLiveBudget(scenario: string, budget: { requests: number; costUsd: number }): void;
+export function recognizesClosedCourse(response: unknown): boolean;

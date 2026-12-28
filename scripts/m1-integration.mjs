@@ -381,9 +381,29 @@ async function waitForControlState(page, predicate, message) {
   throw new Error(message);
 }
 
-async function exerciseControl(page, dir, notes, details) {
-  const control = { taken: false, unchanged: false, released: false };
+function lmsUnchanged(dir) {
+  return isDeepStrictEqual(readJson(lmsPath(dir)), seedLmsData());
+}
+
+async function staleApprovalBlocked(page, id) {
+  const result = await page.evaluate(async (approvalId) => window.agentLab.decide(approvalId, true), id);
+  return result?.ok === true && result.value === false;
+}
+
+async function exerciseControl(page, dir, notes, details, original) {
+  const control = {
+    taken: false,
+    unchanged: false,
+    released: false,
+    originalApprovalId: original.id,
+    newApprovalId: null,
+    staleApprovalBlocked: false,
+    unchangedBeforeDecision: false,
+    rejected: false,
+    unchangedAfterRejection: false,
+  };
   details.control = control;
+  if (!lmsUnchanged(dir)) throw new Error('시나리오 D: 승인 전에 모의 LMS 데이터가 변경되었습니다.');
   await clickPanel(page, '제어권 인수');
   const taken = await waitForControlState(
     page,
@@ -395,17 +415,20 @@ async function exerciseControl(page, dir, notes, details) {
 
   const activity = () => JSON.stringify({
     events: persistedEvents(dir).filter((e) => e.taskId === taken.task.id).map((e) => [e.type, e.summary]),
-    enrollments: readJson(lmsPath(dir))?.enrollments ?? null,
+    lms: readJson(lmsPath(dir)),
     requests: readBudget(dir).requests,
   });
   const before = activity();
+  if (!(await staleApprovalBlocked(page, original.id))) {
+    throw new Error('시나리오 D: 제어권 인수로 취소된 승인 요청이 차단되지 않았습니다.');
+  }
   await sleep(1_000);
   const held = await statusOf(page);
-  if (held.status?.task?.status !== 'USER_CONTROL' || held.status?.browser !== 'user' || activity() !== before) {
+  if (held.status?.task?.status !== 'USER_CONTROL' || held.status?.browser !== 'user' || held.status?.pendingApproval || activity() !== before || !lmsUnchanged(dir)) {
     throw new Error('시나리오 D: 사용자 제어 중 에이전트 또는 LMS 상태가 변경되었습니다.');
   }
   control.unchanged = true;
-  notes.push('사용자 제어 중 1초 동안 실행 기록·API 호출·LMS 신청 상태 변경 없음');
+  notes.push('사용자 제어 중 1초 동안 실행 기록·API 호출·LMS 데이터 변경 없음');
 
   await clickPanel(page, '제어권 반환');
   await waitForControlState(
@@ -415,6 +438,45 @@ async function exerciseControl(page, dir, notes, details) {
   );
   control.released = true;
   notes.push('제어권 반환 확인');
+}
+
+async function rejectNewEnrollment(page, dir, notes, details, pending) {
+  const c = details.control;
+  if (!c?.released) throw new Error('시나리오 D: 제어권 반환 전 수강 신청 승인 요청입니다.');
+  if (!pending.id || pending.id === c.originalApprovalId) {
+    throw new Error('시나리오 D: 제어권 반환 후 승인 요청이 새로 생성되지 않았습니다.');
+  }
+  if (pending.subject.target !== '개인정보 보호 교육' && pending.subject.target !== 'C-101') {
+    throw new Error('시나리오 D: 예상하지 않은 과정의 수강 신청 승인 요청입니다.');
+  }
+  const first = !c.newApprovalId;
+  if (first) c.newApprovalId = pending.id;
+
+  if (!(await staleApprovalBlocked(page, c.originalApprovalId))) {
+    throw new Error('시나리오 D: 이전 승인 요청이 반환 후에도 차단되지 않았습니다.');
+  }
+  await sleep(500);
+  const waiting = await statusOf(page);
+  if (waiting.status?.pendingApproval?.id !== pending.id || !lmsUnchanged(dir)) {
+    throw new Error('시나리오 D: 새 승인 대기 중 승인 요청 또는 LMS 데이터가 변경되었습니다.');
+  }
+  c.staleApprovalBlocked = true;
+  c.unchangedBeforeDecision = true;
+
+  await page.locator('.agent-panel .banner').getByRole('button', { name: '거부', exact: true }).click();
+  const rejected = await waitForControlState(
+    page,
+    (s) => {
+      const events = (s.events ?? []).map((e) => e.summary);
+      const released = events.findIndex((e) => e.startsWith('RUNNING: 제어권이 반환되어'));
+      return released >= 0 && events.slice(released + 1).includes('click 거부/실패: 사용자가 승인하지 않았습니다') && s.pendingApproval?.id !== pending.id;
+    },
+    '시나리오 D: 새 수강 신청 승인 요청의 거부를 확인하지 못했습니다.',
+  );
+  if (!rejected || !lmsUnchanged(dir)) throw new Error('시나리오 D: 수강 신청 거부 후 LMS 데이터가 변경되었습니다.');
+  c.rejected = true;
+  c.unchangedAfterRejection = true;
+  notes.push(`거부: ${pending.subject.action} / ${pending.subject.target}`);
 }
 
 function persistedTasks(dir) {
@@ -507,9 +569,11 @@ async function runScenario(dir, scenarioId) {
         const loggedIn = current?.task && !previousTaskIds.includes(current.task.id) && (current.events ?? []).some((e) => e.summary === '로그인 성공');
         const enrollmentPending = pending && /수강 신청/.test(pending.subject.action);
         if (!controlDone && loggedIn && enrollmentPending) {
-          await exerciseControl(app.page, dir, notes, details);
+          await exerciseControl(app.page, dir, notes, details, pending);
           controlDone = true;
           continue;
+        } else if (pending && scenarioId === 'D' && enrollmentPending) {
+          await rejectNewEnrollment(app.page, dir, notes, details, pending);
         } else if (pending) {
           const action = approvalAction(scenarioId, bannerOf(pending), mode);
           if (action === 'approve' || action === 'reject') {
@@ -548,6 +612,7 @@ async function runScenario(dir, scenarioId) {
         events: (last.status.events ?? []).map((e) => e.summary),
         usage: last.status.apiUsage,
         control: details.control,
+        modelFinalResponse: persistedTasks(dir).find((t) => t.id === task.id)?.modelFinalResponse,
         pdfFileVerified: Boolean(details.certificate),
       };
       assertScenarioResult(scenarioId, result);
@@ -643,13 +708,20 @@ function writeReport(rawReport, userDir) {
       lines.push(`- 모의 LMS 신청 상태: ${s.lms.courseId ?? '-'} ${state}`);
       lines.push(`- 모의 LMS 신청 목록: ${s.lms.enrollments.map((e) => `${e.userId} ${e.courseId}`).join(', ') || '없음'}`);
     }
-    if (s.control) lines.push(`- 제어권 확인: 인수 ${s.control.taken ? '확인' : '미확인'} / 인수 중 변경 없음 ${s.control.unchanged ? '확인' : '미확인'} / 반환 ${s.control.released ? '확인' : '미확인'}`);
+    if (typeof s.modelFinalResponse === 'string') lines.push(`- 모델 최종 응답: ${s.modelFinalResponse.replace(/\r?\n/g, ' ')}`);
+    if (s.control) {
+      lines.push(`- 제어권 확인: 인수 ${s.control.taken ? '확인' : '미확인'} / 인수 중 변경 없음 ${s.control.unchanged ? '확인' : '미확인'} / 반환 ${s.control.released ? '확인' : '미확인'}`);
+      lines.push(`- 이전 승인 요청 무효: ${s.control.staleApprovalBlocked ? '확인' : '미확인'}`);
+      lines.push(`- 반환 후 새 승인 요청: ${s.control.newApprovalId && s.control.newApprovalId !== s.control.originalApprovalId ? '확인' : '미확인'} / 거부 ${s.control.rejected ? '확인' : '미확인'}`);
+      lines.push(`- 거부 전후 LMS 데이터 유지: 거부 전 ${s.control.unchangedBeforeDecision ? '확인' : '미확인'} / 거부 후 ${s.control.unchangedAfterRejection ? '확인' : '미확인'}`);
+    }
     if (s.certificate) {
       lines.push(`- 이수증 파일: ${s.certificate.fileName} / ${s.certificate.courseId} / ${s.certificate.bytes}바이트`);
       lines.push(`- 이수증 내용: ${s.certificate.userId} / ${s.certificate.courseId} / 이수 완료`);
       lines.push(`- 이수증 SHA-256: ${s.certificate.sha256}`);
       lines.push(`- 기존 다운로드 파일: ${s.certificate.previousFiles}개 / ${s.certificate.previousFilesUnchanged ? '변경 없음' : '확인 실패'}`);
     }
+    if (typeof s.lmsUnchangedAfterExit === 'boolean') lines.push(`- 종료 후 모의 LMS 전체 데이터: ${s.lmsUnchangedAfterExit ? '변경 없음' : '변경됨'}`);
     if (s.approvals?.length) lines.push(`- 승인 처리: ${s.approvals.join(' | ')}`);
     else if (s.eventLog) lines.push('- 승인 처리: 없음');
     if (s.eventLog?.length) {
@@ -729,6 +801,16 @@ async function main() {
           s.ok = false;
           s.error = e instanceof Error ? e.message : String(e);
           throw e;
+        }
+      }
+    }
+    for (const s of report.scenarios) {
+      if (s.id === 'C' || s.id === 'D') {
+        s.lmsUnchangedAfterExit = isDeepStrictEqual(readJson(lmsPath(dir)), seedLmsData());
+        if (!s.lmsUnchangedAfterExit) {
+          s.ok = false;
+          s.error = `시나리오 ${s.id}: 종료 후 모의 LMS 데이터가 변경되었습니다.`;
+          throw new Error(s.error);
         }
       }
     }
