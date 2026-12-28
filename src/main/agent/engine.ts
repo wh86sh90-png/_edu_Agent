@@ -7,6 +7,7 @@ import type { LmsCredentialStore } from './credentials';
 import { compactTurnsForModel } from './context';
 import { HistoryStore, type TaskGoal, type TaskRecord, type TaskStatus } from './history';
 import { validateArgs } from './schema';
+import { redactString } from '../security/redactor';
 import { buildTools, type ApprovalSubject, type ToolContext, type ToolDef } from './tools';
 
 /**
@@ -392,7 +393,20 @@ export class AgentEngine {
           return;
         }
         if (completed.toolCalls.length === 0) {
-          // 모델의 최종 응답은 성공 근거가 아니다. LMS 를 다시 읽어 판정한다.
+          // 모집 마감 시나리오에서 모델이 설명한 사유를 별도로 기록한다.
+          if (task.goal.kind === 'enroll' && task.goal.courseId === 'C-103') {
+            try {
+              const credentials = await this.d.credentials.load();
+              let text = completed.text ?? '';
+              if (credentials?.password) text = text.split(credentials.password).join('[REDACTED]');
+              text = redactString(text).replace(/\b(lms_sid|password|pass|api_key|apiKey|token)=[^\s&]+/gi, '$1=[REDACTED]');
+              task.modelFinalResponse = text.slice(0, 2000);
+              await this.d.history.event({ taskId: task.id, type: 'model', summary: `모델 최종 응답: ${task.modelFinalResponse}` });
+            } catch {
+              delete task.modelFinalResponse;
+            }
+          }
+          // 모델의 최종 응답은 LMS 업무 성공의 근거가 아니다. LMS 를 다시 읽어 판정한다.
           const verdict = await this.verifyGoal(task.goal);
           task.verdict = verdict;
           await this.d.history.event({ taskId: task.id, type: 'verify', summary: `${verdict.ok ? '확인됨' : '확인 실패'}: ${verdict.evidence}` });
