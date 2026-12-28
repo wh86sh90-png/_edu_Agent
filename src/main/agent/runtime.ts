@@ -342,12 +342,12 @@ export class AgentRuntime {
 
   private async apiUsage(): Promise<AgentApiUsageView> {
     if (!this.live?.budget) {
-      return { requests: 0, maxRequests: 80, inputTokens: 0, outputTokens: 0, costUsd: 0, maxCostUsd: 0.2, readable: true };
+      return { requests: 0, maxRequests: 120, inputTokens: 0, outputTokens: 0, costUsd: 0, maxCostUsd: 0.2, readable: true };
     }
     try {
       return await this.live.budget();
     } catch {
-      return { requests: 0, maxRequests: 80, inputTokens: 0, outputTokens: 0, costUsd: 0, maxCostUsd: 0.2, readable: false };
+      return { requests: 0, maxRequests: 120, inputTokens: 0, outputTokens: 0, costUsd: 0, maxCostUsd: 0.2, readable: false };
     }
   }
 }

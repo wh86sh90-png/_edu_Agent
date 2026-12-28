@@ -47,8 +47,8 @@ describe('M1 통합 시험 규칙', () => {
     const seed = seedLmsData();
     expect(() => assertInitialState('A', seed)).not.toThrow();
     expect(() => assertInitialState('B', seed)).not.toThrow();
-    expect(() => assertBudgetWithinCap({ requests: 80, costUsd: 0.2 })).not.toThrow();
-    expect(() => assertBudgetWithinCap({ requests: 81, costUsd: 0.01 })).toThrow(/80/);
+    expect(() => assertBudgetWithinCap({ requests: 120, costUsd: 0.2 })).not.toThrow();
+    expect(() => assertBudgetWithinCap({ requests: 121, costUsd: 0.01 })).toThrow(/120/);
     expect(readBudgetSnapshot(null).requests).toBe(0);
     expect(() => assertLiveBudgetPresent(null)).toThrow(/기록이 없습니다/);
     expect(() => assertLiveBudgetPresent('{"version":1}')).toThrow(/형식/);

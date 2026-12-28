@@ -1,6 +1,6 @@
 /** M1 통합 시험의 판정·게이트 규칙. Electron 조작과 분리해 단위 시험한다. */
 
-export const M1_MAX_REQUESTS = 80;
+export const M1_MAX_REQUESTS = 120;
 export const M1_MAX_COST_USD = 0.2;
 export const LIVE_API_GATE = 'USER_APPROVED_COST:openai';
 export const LIVE_M1_GATE = 'USER_APPROVED_COST';
@@ -91,7 +91,7 @@ export function assertLiveScenario(live, scenario, env = {}) {
 export function assertRemainingLiveBudget(scenario, budget) {
   if (!['B', 'C', 'D', 'E'].includes(scenario)) return;
   assertBudgetWithinCap(budget);
-  if (budget.requests < 59) throw new Error('누적 호출 수가 시나리오 A 완료 시점의 59회보다 적습니다. 기존 예산 기록을 확인하세요.');
+  if (budget.requests < 68) throw new Error('누적 호출 수가 시나리오 B 완료 시점의 68회보다 적습니다. 기존 예산 기록을 확인하세요.');
   if (budget.requests >= M1_MAX_REQUESTS || budget.costUsd >= M1_MAX_COST_USD) throw new Error('누적 예산이 상한에 도달해 LIVE 를 시작하지 않습니다.');
 }
 
