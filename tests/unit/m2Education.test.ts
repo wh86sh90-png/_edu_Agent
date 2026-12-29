@@ -1,0 +1,267 @@
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { MockLmsAdapter } from '../../src/main/m2/adapters';
+import { createM2Budget, isM2LiveAllowed, M1_BUDGET_FILE, M2_BUDGET_FILE, M2_BUDGET_LIMITS } from '../../src/main/m2/budget';
+import { JsonEducationRepository } from '../../src/main/m2/jsonRepository';
+import { MemoryEducationRepository } from '../../src/main/m2/memoryRepository';
+import { seedEducation } from '../../src/main/m2/seed';
+import { EducationService } from '../../src/main/m2/service';
+import type { EducationRepository } from '../../src/main/m2/repository';
+
+function adapters() {
+  const danjae = new MockLmsAdapter('baeumnuri-mock', [
+    { externalCourseId: 'DJ-PRIV-01', educationYear: 2026, title: '개인정보 보호 연수', hours: 2 },
+  ]);
+  const other = new MockLmsAdapter('generic-mock', [
+    { externalCourseId: 'OT-PRIV-01', educationYear: 2026, title: '개인정보 보호 공통과정', hours: 2 },
+  ]);
+  return { danjae, other, map: new Map([[danjae.adapterId, danjae], [other.adapterId, other]]) };
+}
+
+async function ready(repo: EducationRepository, now = () => new Date('2026-06-01T00:00:00+09:00')) {
+  const a = adapters();
+  const svc = new EducationService(repo, a.map, now);
+  const admin = await svc.login(1, 'admin', 'mock-admin-pass');
+  const learner = await svc.login(2, 'learner1', 'mock-learner-pass');
+  return { svc, admin, learner, ...a };
+}
+
+describe('M2-1 교육 관리', () => {
+  it('관리자와 일반 사용자 권한을 구분한다', async () => {
+    const { svc, admin, learner } = await ready(new MemoryEducationRepository(seedEducation()));
+    await expect(svc.listAdmin(learner.sessionId, 2)).rejects.toThrow('관리자만');
+    const listed = await svc.listAdmin(admin.sessionId, 1);
+    expect(listed.topics[0]?.title).toBe('개인정보 보호 교육');
+    await expect(svc.topicsForUser(learner.sessionId, 2, 'user-learner-2')).rejects.toThrow('다른 사용자');
+  });
+
+  it('한 주제에 여러 기관 과정을 인정하고 과정 중복을 막는다', async () => {
+    const { svc, admin } = await ready(new MemoryEducationRepository(seedEducation()));
+    const listed = await svc.listAdmin(admin.sessionId, 1);
+    expect(listed.recognitions).toHaveLength(2);
+    await expect(svc.registerCourse(admin.sessionId, 1, {
+      institutionId: 'inst-danjae-mock',
+      externalCourseId: 'DJ-PRIV-01',
+      educationYear: 2026,
+      title: '중복',
+      hours: 1,
+    })).rejects.toThrow('이미 있습니다');
+    const nextYear = await svc.registerCourse(admin.sessionId, 1, {
+      institutionId: 'inst-danjae-mock',
+      externalCourseId: 'DJ-PRIV-01',
+      educationYear: 2027,
+      title: '다음 연도',
+      hours: 1,
+    });
+    expect(nextYear.educationYear).toBe(2027);
+  });
+
+  it('기준을 바꿔도 기존 이수 이력과 변경 이력을 보존한다', async () => {
+    const repo = new MemoryEducationRepository(seedEducation());
+    const { svc, admin, learner, danjae } = await ready(repo);
+    danjae.setOfficialState('user-learner-1', 'DJ-PRIV-01', 2026, {
+      applicationStatus: 'applied',
+      progressPercent: 100,
+      completionStatus: 'completed',
+      completedAt: '2026-05-01T00:00:00+09:00',
+    });
+    await svc.syncFromMock(learner.sessionId, 2, 'asg-1', 'course-danjae-privacy-2026');
+    await svc.saveTopic(admin.sessionId, 1, {
+      id: 'topic-privacy-2026',
+      educationYear: 2026,
+      title: '개인정보 보호 교육',
+      description: '기한 변경',
+      requiredHours: 2,
+      completionDeadline: '2026-11-30',
+      certificateSubmissionDeadline: '2026-12-15',
+      targets: [{ kind: 'all' }],
+    });
+    const mine = await svc.myTopics(learner.sessionId, 2);
+    expect(mine[0]?.completionStatus).toBe('completed');
+    expect(mine[0]?.completionDeadline).toBe('2026-11-30');
+    const listed = await svc.listAdmin(admin.sessionId, 1);
+    expect(listed.revisions).toHaveLength(1);
+    expect(listed.revisions[0]?.snapshot.completionDeadline).toBe('2026-12-31');
+  });
+
+  it('진도 미확인과 0%를 구분하고 신청 대기와 신청 완료를 구분한다', async () => {
+    const { svc, learner, danjae } = await ready(new MemoryEducationRepository(seedEducation()));
+    let mine = await svc.myTopics(learner.sessionId, 2);
+    expect(mine[0]?.progressPercent).toBeNull();
+    expect(mine[0]?.applicationStatus).toBe('not_applied');
+    await svc.mockApply(learner.sessionId, 2, 'asg-1', 'course-danjae-privacy-2026');
+    mine = await svc.myTopics(learner.sessionId, 2);
+    expect(mine[0]?.applicationStatus).toBe('pending');
+    danjae.setOfficialState('user-learner-1', 'DJ-PRIV-01', 2026, { applicationStatus: 'applied', progressPercent: 0 });
+    await svc.syncFromMock(learner.sessionId, 2, 'asg-1', 'course-danjae-privacy-2026');
+    mine = await svc.myTopics(learner.sessionId, 2);
+    expect(mine[0]?.applicationStatus).toBe('applied');
+    expect(mine[0]?.progressPercent).toBe(0);
+    expect(mine[0]?.progressSource?.source).toBe('mock');
+  });
+
+  it('진도 100%여도 공식 이수가 아니면 이수 완료로 기록하지 않는다', async () => {
+    const { svc, learner, danjae } = await ready(new MemoryEducationRepository(seedEducation()));
+    danjae.setOfficialState('user-learner-1', 'DJ-PRIV-01', 2026, {
+      applicationStatus: 'applied',
+      progressPercent: 100,
+      completionStatus: 'not_completed',
+    });
+    const view = await svc.syncFromMock(learner.sessionId, 2, 'asg-1', 'course-danjae-privacy-2026');
+    expect(view.progressPercent).toBe(100);
+    expect(view.completionStatus).toBe('not_completed');
+  });
+
+  it('이수증 등록, 검증, 제출, 반려를 분리한다', async () => {
+    const { svc, admin, learner, danjae } = await ready(new MemoryEducationRepository(seedEducation()));
+    danjae.setOfficialState('user-learner-1', 'DJ-PRIV-01', 2026, {
+      applicationStatus: 'applied',
+      progressPercent: 100,
+      completionStatus: 'completed',
+      completedAt: '2026-05-01T00:00:00+09:00',
+    });
+    await svc.syncFromMock(learner.sessionId, 2, 'asg-1', 'course-danjae-privacy-2026');
+    await svc.transitionCertificate(learner.sessionId, 2, 'asg-1', 'register');
+    await expect(svc.transitionCertificate(learner.sessionId, 2, 'asg-1', 'verify')).rejects.toThrow('관리자만');
+    await svc.transitionCertificate(admin.sessionId, 1, 'asg-1', 'reject', '서류 미비');
+    let mine = await svc.myTopics(learner.sessionId, 2);
+    expect(mine[0]?.certificateStatus).toBe('rejected');
+    await svc.transitionCertificate(learner.sessionId, 2, 'asg-1', 'register');
+    await svc.transitionCertificate(admin.sessionId, 1, 'asg-1', 'verify');
+    await svc.transitionCertificate(admin.sessionId, 1, 'asg-1', 'submit');
+    mine = await svc.myTopics(learner.sessionId, 2);
+    expect(mine[0]?.certificateStatus).toBe('submitted');
+    expect(mine[0]?.completionStatus).toBe('completed');
+  });
+
+  it('미허용 기능은 어댑터를 호출하지 않는다', async () => {
+    const { svc, learner, other } = await ready(new MemoryEducationRepository(seedEducation()));
+    const before = other.calls;
+    await expect(svc.mockApply(learner.sessionId, 2, 'asg-1', 'course-other-privacy-2026')).rejects.toThrow('허용되지 않은');
+    expect(other.calls).toBe(before);
+  });
+
+  it('학습 지원은 기본 비활성화이고 끄면 요청을 차단한다', async () => {
+    const { svc, learner } = await ready(new MemoryEducationRepository(seedEducation()));
+    expect(await svc.learningSupport(learner.sessionId, 2)).toBe(false);
+    await expect(svc.requestLearningSupport(learner.sessionId, 2)).rejects.toThrow('비활성화');
+    await svc.setLearningSupport(learner.sessionId, 2, true);
+    await expect(svc.requestLearningSupport(learner.sessionId, 2)).rejects.toThrow('모델 호출을 실행하지 않습니다');
+  });
+
+  it('전체·기관·직종·개인 배정을 구분한다', async () => {
+    const { svc, admin } = await ready(new MemoryEducationRepository(seedEducation()));
+    const jobTopic = await svc.saveTopic(admin.sessionId, 1, {
+      educationYear: 2026,
+      title: '교원 전용 교육',
+      description: '직종 배정',
+      requiredHours: 1,
+      completionDeadline: '2026-12-31',
+      certificateSubmissionDeadline: '2027-01-15',
+      targets: [{ kind: 'job', jobType: 'teacher' }],
+    });
+    const listed = await svc.listAdmin(admin.sessionId, 1);
+    const assigned = listed.records.filter((r) => r.topicId === jobTopic.id);
+    expect(assigned).toHaveLength(1);
+    const learner = await svc.login(3, 'learner1', 'mock-learner-pass');
+    const mine = await svc.myTopics(learner.sessionId, 3);
+    expect(mine.some((t) => t.topicId === jobTopic.id)).toBe(true);
+    const staff = await svc.login(4, 'learner2', 'mock-learner-pass');
+    const staffTopics = await svc.myTopics(staff.sessionId, 4);
+    expect(staffTopics.some((t) => t.topicId === jobTopic.id)).toBe(false);
+  });
+
+  it('기한을 바꾸면 이수기한과 제출기한 상태가 각각 다시 계산된다', async () => {
+    const { svc, admin, learner } = await ready(new MemoryEducationRepository(seedEducation()), () => new Date('2027-01-02T00:00:00+09:00'));
+    let mine = await svc.myTopics(learner.sessionId, 2);
+    expect(mine[0]?.completionDeadlineState).toBe('overdue');
+    expect(mine[0]?.submissionDeadlineState).toBe('upcoming');
+    await svc.saveTopic(admin.sessionId, 1, {
+      id: 'topic-privacy-2026',
+      educationYear: 2026,
+      title: '개인정보 보호 교육',
+      description: '기한 변경',
+      requiredHours: 2,
+      completionDeadline: '2027-01-31',
+      certificateSubmissionDeadline: '2027-01-01',
+      targets: [{ kind: 'all' }],
+    });
+    mine = await svc.myTopics(learner.sessionId, 2);
+    expect(mine[0]?.completionDeadlineState).toBe('upcoming');
+    expect(mine[0]?.submissionDeadlineState).toBe('overdue');
+    expect(mine[0]?.completionStatus).toBe('not_completed');
+  });
+
+  it('수동 등록 과정의 출처와 확인 시각을 기록한다', async () => {
+    const { svc, admin } = await ready(new MemoryEducationRepository(seedEducation()));
+    const course = await svc.registerCourse(admin.sessionId, 1, {
+      institutionId: 'inst-danjae-mock',
+      externalCourseId: 'DJ-PRIV-02',
+      educationYear: 2026,
+      title: '추가 과정',
+      hours: 1,
+    });
+    expect(course.source).toBe('user_manual');
+    expect(course.checkedAt).toBe('2026-05-31T15:00:00.000Z');
+  });
+
+  it('일반 사용자는 다른 사용자의 모의 현황을 바꿀 수 없다', async () => {
+    const { svc, learner } = await ready(new MemoryEducationRepository(seedEducation()));
+    await expect(svc.mockApply(learner.sessionId, 2, 'asg-2', 'course-danjae-privacy-2026')).rejects.toThrow('다른 사용자');
+  });
+
+  it('조직별 현황을 집계한다', async () => {
+    const { svc, admin } = await ready(new MemoryEducationRepository(seedEducation()));
+    const rows = await svc.orgSummary(admin.sessionId, 1);
+    const school = rows.find((r) => r.organizationId === 'org-school-a');
+    expect(school?.assigned).toBe(1);
+    expect(school?.notApplied).toBe(1);
+  });
+
+  it('손상된 저장 파일을 초기화하지 않는다', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'm2-store-'));
+    const file = join(dir, 'education.json');
+    writeFileSync(file, '{broken');
+    const repo = new JsonEducationRepository(file, () => seedEducation());
+    await expect(repo.load()).rejects.toThrow('손상');
+    expect(readFileSync(file, 'utf8')).toBe('{broken');
+  });
+
+  it('스키마 버전이 다르면 기존 파일을 덮어쓰지 않는다', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'm2-schema-'));
+    const file = join(dir, 'education.json');
+    const raw = JSON.stringify({ ...seedEducation(), schemaVersion: 99 });
+    writeFileSync(file, raw);
+    const repo = new JsonEducationRepository(file, () => seedEducation());
+    await expect(repo.load()).rejects.toThrow('손상');
+    expect(readFileSync(file, 'utf8')).toBe(raw);
+  });
+
+  it('메모리 저장소와 JSON 저장소에서 같은 조회가 된다', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'm2-json-'));
+    const json = new JsonEducationRepository(join(dir, 'education.json'), () => seedEducation());
+    const mem = new MemoryEducationRepository(seedEducation());
+    for (const repo of [json, mem]) {
+      const { svc, learner } = await ready(repo);
+      const mine = await svc.myTopics(learner.sessionId, 2);
+      expect(mine[0]?.title).toBe('개인정보 보호 교육');
+    }
+  });
+
+  it('M2 예산 상한과 잠금이 M1 파일과 분리된다', async () => {
+    expect(isM2LiveAllowed()).toBe(false);
+    expect(M2_BUDGET_LIMITS).toEqual({ maxRequests: 120, maxCatalogRequests: 0, maxCostUsd: 0.2 });
+    expect(M2_BUDGET_FILE).not.toBe(M1_BUDGET_FILE);
+    const dir = mkdtempSync(join(tmpdir(), 'm2-budget-'));
+    const m1 = join(dir, M1_BUDGET_FILE);
+    writeFileSync(m1, JSON.stringify({ version: 1, requests: 116, catalogRequests: 0, costMicroUsd: 13514, inputTokens: 1, outputTokens: 1, unsettled: 0, reservations: {} }));
+    const before = readFileSync(m1, 'utf8');
+    const budget = createM2Budget(join(dir, M2_BUDGET_FILE));
+    const status = await budget.status();
+    expect(status.requests).toBe(0);
+    expect(status.maxRequests).toBe(120);
+    expect(readFileSync(m1, 'utf8')).toBe(before);
+  });
+});

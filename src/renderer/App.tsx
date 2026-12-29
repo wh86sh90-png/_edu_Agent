@@ -5,6 +5,7 @@ import { LAB_ITEMS } from '../shared/items';
 import type { SessionSummary } from '../shared/types';
 import { AgentPanel } from './AgentPanel';
 import { ApiPanel } from './ApiPanel';
+import { M2Panel } from './M2Panel';
 
 const RUNS: Array<{ kind: RunKind; label: string; inference?: boolean }> = [
   { kind: 'models', label: '2 모델 목록' },
@@ -172,6 +173,7 @@ export function App(): JSX.Element {
         </table>
       </section>
       <AgentPanel />
+      <M2Panel />
     </main>
   );
 }

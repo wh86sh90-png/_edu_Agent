@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import { IPC, type RunKind } from '../shared/ipc';
 import { API_IPC, type ApiRunKind, type ApiVendorId } from '../shared/apiIpc';
 import { AGENT_IPC } from '../shared/agentIpc';
+import { M2_IPC } from '../shared/m2Ipc';
 
 /** renderer 에는 고정된 최소 API 만 노출한다. 임의 채널 호출, 토큰 접근 수단은 없다. */
 contextBridge.exposeInMainWorld('lab', {
@@ -41,4 +42,27 @@ contextBridge.exposeInMainWorld('agentLab', {
   decide: (id: string, approved: boolean) => ipcRenderer.invoke(AGENT_IPC.decide, id, approved),
   status: () => ipcRenderer.invoke(AGENT_IPC.status),
   setLimits: (limits: Record<string, number>) => ipcRenderer.invoke(AGENT_IPC.setLimits, limits),
+});
+
+contextBridge.exposeInMainWorld('m2Lab', {
+  env: () => ipcRenderer.invoke(M2_IPC.env),
+  login: (loginId: string, password: string) => ipcRenderer.invoke(M2_IPC.login, loginId, password),
+  logout: () => ipcRenderer.invoke(M2_IPC.logout),
+  session: () => ipcRenderer.invoke(M2_IPC.session),
+  admin: (sessionId: string) => ipcRenderer.invoke(M2_IPC.admin, sessionId),
+  saveTopic: (sessionId: string, input: unknown) => ipcRenderer.invoke(M2_IPC.saveTopic, sessionId, input),
+  registerCourse: (sessionId: string, input: unknown) => ipcRenderer.invoke(M2_IPC.registerCourse, sessionId, input),
+  recognize: (sessionId: string, topicId: string, courseId: string) => ipcRenderer.invoke(M2_IPC.recognize, sessionId, topicId, courseId),
+  capability: (sessionId: string, institutionId: string, feature: string, allowed: boolean) =>
+    ipcRenderer.invoke(M2_IPC.capability, sessionId, institutionId, feature, allowed),
+  myTopics: (sessionId: string) => ipcRenderer.invoke(M2_IPC.myTopics, sessionId),
+  mockApply: (sessionId: string, assignmentId: string, courseId: string) => ipcRenderer.invoke(M2_IPC.mockApply, sessionId, assignmentId, courseId),
+  sync: (sessionId: string, assignmentId: string, courseId: string) => ipcRenderer.invoke(M2_IPC.sync, sessionId, assignmentId, courseId),
+  certificate: (sessionId: string, assignmentId: string, action: string, reason?: string) =>
+    ipcRenderer.invoke(M2_IPC.certificate, sessionId, assignmentId, action, reason),
+  learningSupport: (sessionId: string) => ipcRenderer.invoke(M2_IPC.learningSupport, sessionId),
+  setLearningSupport: (sessionId: string, enabled: boolean) => ipcRenderer.invoke(M2_IPC.setLearningSupport, sessionId, enabled),
+  requestLearningSupport: (sessionId: string) => ipcRenderer.invoke(M2_IPC.requestLearningSupport, sessionId),
+  orgSummary: (sessionId: string) => ipcRenderer.invoke(M2_IPC.orgSummary, sessionId),
+  setMockState: (sessionId: string, input: unknown) => ipcRenderer.invoke(M2_IPC.setMockState, sessionId, input),
 });
