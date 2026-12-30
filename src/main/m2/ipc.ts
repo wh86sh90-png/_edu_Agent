@@ -11,7 +11,11 @@ const wrap = async <T>(fn: () => Promise<T> | T): Promise<{ ok: true; value: T }
   }
 };
 
-export function registerM2Ipc(runtime: M2Runtime, isAllowedSender: (e: IpcMainInvokeEvent) => boolean): void {
+export function registerM2Ipc(
+  runtime: M2Runtime,
+  isAllowedSender: (e: IpcMainInvokeEvent) => boolean,
+  onLogout?: (webContentsId: number) => Promise<void> | void,
+): void {
   const guard = (e: IpcMainInvokeEvent) => {
     if (!isAllowedSender(e)) throw new Error('허용되지 않은 호출자');
   };
@@ -23,15 +27,18 @@ export function registerM2Ipc(runtime: M2Runtime, isAllowedSender: (e: IpcMainIn
   });
   ipcMain.handle(M2_IPC.login, (e, loginId: unknown, password: unknown) => {
     guard(e);
-    return wrap(() => {
+    return wrap(async () => {
       if (typeof loginId !== 'string' || typeof password !== 'string') throw new Error('로그인 입력 오류');
-      return svc.login(e.sender.id, loginId, password);
+      const view = await svc.login(e.sender.id, loginId, password);
+      await onLogout?.(e.sender.id);
+      return view;
     });
   });
   ipcMain.handle(M2_IPC.logout, (e) => {
     guard(e);
-    return wrap(() => {
+    return wrap(async () => {
       svc.logout(e.sender.id);
+      await onLogout?.(e.sender.id);
     });
   });
   ipcMain.handle(M2_IPC.session, (e) => {

@@ -74,6 +74,8 @@ describe('M2-2 기관 정책과 인식', () => {
         { externalCourseId: 'Q-301', title: '정보보안 공통과정', educationYear: 2026, hours: 3 },
       ]);
       expect(parseMyRoomTables([[[{ text: '정보보안 공통과정', href: '/item/Q-301' }, { text: 'Q-301', href: null }, { text: '미확인', href: null }, { text: '미이수', href: null }]]])[0]?.progressPercent).toBeNull();
+      expect(parseMyRoomTables([[[{ text: '정보보안 공통과정', href: '/item/Q-301' }, { text: 'Q-301', href: null }, { text: '미확인', href: null }, { text: '미이수', href: null }]]])[0]?.educationYear).toBeNull();
+      expect(parseMyRoomTables([[[{ text: '정보보안 공통과정', href: '/item/Q-301' }, { text: 'Q-301', href: null }, { text: '20%', href: null }, { text: '미이수', href: null }, { text: '2026', href: null }]]])[0]?.educationYear).toBe(2026);
     } finally {
       await b.stop();
     }

@@ -65,11 +65,13 @@ export class M2Runtime {
 
   async env(): Promise<{
     liveAllowed: boolean;
+    browserMockLogin: boolean;
     budget: { requests: number; maxRequests: number; costUsd: number; maxCostUsd: number; readable: boolean };
   }> {
     const status = await this.budget.status();
     return {
       liveAllowed: isM2LiveAllowed(),
+      browserMockLogin: process.env.AI_LAB_M2_MOCK_BROWSER_LOGIN === '1',
       budget: {
         requests: status.requests,
         maxRequests: M2_BUDGET_LIMITS.maxRequests,

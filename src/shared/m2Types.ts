@@ -195,6 +195,43 @@ export interface AuditEvent {
   detail: string;
 }
 
+/** 브라우저 조회 결과. 과정 실적·이수와 분리하고, 실패를 정상 조회로 바꾸지 않는다. */
+export type BrowserLookupKind = 'login' | 'search' | 'my_room';
+export type BrowserLookupStatus = 'success' | 'failed';
+
+export interface BrowserLookupCourseHit {
+  externalCourseId: string;
+  title: string;
+  educationYear: number;
+  hours: number;
+  linkedCourseId: string | null;
+}
+
+export interface BrowserLookupRoomHit {
+  externalCourseId: string;
+  title: string;
+  progressPercent: number | null;
+  completed: boolean;
+  /** 없으면 연도 미확인. 기존 조회 기록과도 호환한다. */
+  educationYear?: number | null;
+  linkedCourseId: string | null;
+}
+
+export interface BrowserLookupRecord {
+  id: string;
+  userId: string;
+  institutionId: string;
+  kind: BrowserLookupKind;
+  status: BrowserLookupStatus;
+  /** 이번 단계는 모의 기관 조회만 기록한다. 공식 조회로 표시하지 않는다. */
+  source: 'mock';
+  checkedAt: string;
+  failureReason: string | null;
+  query: string | null;
+  courses: BrowserLookupCourseHit[];
+  myRoom: BrowserLookupRoomHit[];
+}
+
 export interface EducationSnapshot {
   schemaVersion: number;
   organizations: OrganizationUnit[];
@@ -210,6 +247,8 @@ export interface EducationSnapshot {
   fulfillmentSettings: FulfillmentSettings;
   learningSupport: LearningSupportPreference[];
   audit: AuditEvent[];
+  /** 없으면 빈 배열로 이전한다. 스키마 3 관리 동작은 유지한다. */
+  browserLookups: BrowserLookupRecord[];
 }
 
 export interface SessionView {

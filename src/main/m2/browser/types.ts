@@ -43,6 +43,8 @@ export interface MyRoomRow {
   title: string;
   progressPercent: number | null;
   completed: boolean;
+  /** 화면에 교육연도가 없으면 null. 연결 시 연도 미확인으로 본다. */
+  educationYear?: number | null;
 }
 
 /** 모델에 보내는 최소 업무 필드. 원본 DOM 전체와 개인정보는 넣지 않는다. */

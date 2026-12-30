@@ -6,6 +6,7 @@ import { verifyPassword } from './passwords';
 import type {
   Assignment,
   AssignmentTarget,
+  BrowserLookupRecord,
   CourseResult,
   EducationSnapshot,
   InstitutionFeature,
@@ -125,6 +126,36 @@ export class EducationService {
       if (s.webContentsId === webContentsId) return this.view(s);
     }
     return null;
+  }
+
+  requireSession(sessionId: string, webContentsId: number): SessionView {
+    return this.view(this.sessionOf(sessionId, webContentsId));
+  }
+
+  async listCourses(): Promise<TrainingCourse[]> {
+    return (await this.data()).courses;
+  }
+
+  async listOwnBrowserLookups(sessionId: string, webContentsId: number): Promise<BrowserLookupRecord[]> {
+    const session = this.sessionOf(sessionId, webContentsId);
+    const data = await this.data();
+    return (data.browserLookups ?? []).filter((row) => row.userId === session.userId);
+  }
+
+  async appendBrowserLookup(
+    sessionId: string,
+    webContentsId: number,
+    input: Omit<BrowserLookupRecord, 'id' | 'userId'>,
+  ): Promise<BrowserLookupRecord> {
+    return this.mutate(async () => {
+      const session = this.sessionOf(sessionId, webContentsId);
+      if (session.role !== 'learner') throw new EducationError('일반 사용자만 브라우저 조회를 기록할 수 있습니다.');
+      const data = await this.data();
+      const row: BrowserLookupRecord = { ...input, id: randomUUID(), userId: session.userId };
+      data.browserLookups = [...(data.browserLookups ?? []), row];
+      await this.repo.save(data);
+      return row;
+    });
   }
 
   private view(session: Session): SessionView {

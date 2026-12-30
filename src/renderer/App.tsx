@@ -5,6 +5,7 @@ import { LAB_ITEMS } from '../shared/items';
 import type { SessionSummary } from '../shared/types';
 import { AgentPanel } from './AgentPanel';
 import { ApiPanel } from './ApiPanel';
+import { M2BrowserPanel } from './M2BrowserPanel';
 import { M2Panel } from './M2Panel';
 
 const RUNS: Array<{ kind: RunKind; label: string; inference?: boolean }> = [
@@ -174,6 +175,7 @@ export function App(): JSX.Element {
       </section>
       <AgentPanel />
       <M2Panel />
+      <M2BrowserPanel />
     </main>
   );
 }
