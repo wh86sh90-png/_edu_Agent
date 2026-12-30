@@ -31,3 +31,5 @@ jobs:
         run: xvfb-run -a node scripts/m1-check-d-early-exit.mjs
       - name: M2-1 모의 자동 검증(실제 기관·유료 API 없음)
         run: xvfb-run -a npm run m2:mac-verify -- --skip-build
+      - name: M2-2 모의 브라우저 기반 검증(실제 기관·유료 API 없음)
+        run: xvfb-run -a npm run m2:browser-verify
