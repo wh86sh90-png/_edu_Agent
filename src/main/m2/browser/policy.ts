@@ -4,13 +4,15 @@ import type { InstitutionBrowserProfile } from './types';
 
 export function institutionAccessPolicy(profile: InstitutionBrowserProfile): BrowserAccessPolicy {
   return {
-    decideRequest: (rawUrl) => decideInstitutionRequest(rawUrl, profile),
+    decideRequest: (rawUrl, method) => decideInstitutionRequest(rawUrl, profile, method),
     resolveNavigation: (path) => resolveInstitutionNavigation(path, profile),
     isSensitiveUrl: (url) => isInstitutionSensitiveUrl(url, profile),
   };
 }
 
-export function decideInstitutionRequest(rawUrl: string, profile: InstitutionBrowserProfile): NavigationDecision {
+const READ_METHODS = new Set(['GET', 'HEAD']);
+
+export function decideInstitutionRequest(rawUrl: string, profile: InstitutionBrowserProfile, method = 'GET'): NavigationDecision {
   let u: URL;
   try {
     u = new URL(rawUrl);
@@ -21,7 +23,10 @@ export function decideInstitutionRequest(rawUrl: string, profile: InstitutionBro
   if (isBlockedLiveHost(u.hostname)) return { allowed: false, reason: `실제 기관 호스트 차단: ${u.hostname}` };
   if (u.origin !== profile.allowedOrigin) return { allowed: false, reason: `허용되지 않은 오리진: ${u.origin}` };
   if (!profile.allowedPathPatterns.some((re) => re.test(u.pathname))) return { allowed: false, reason: `허용 목록 밖 경로: ${u.pathname}` };
-  return { allowed: true, url: u.toString() };
+  const verb = method.toUpperCase();
+  if (READ_METHODS.has(verb)) return { allowed: true, url: u.toString() };
+  if (verb === 'POST' && u.pathname === profile.loginPath) return { allowed: true, url: u.toString() };
+  return { allowed: false, reason: `허용되지 않은 HTTP 메서드: ${verb}` };
 }
 
 export function resolveInstitutionNavigation(path: unknown, profile: InstitutionBrowserProfile): string {

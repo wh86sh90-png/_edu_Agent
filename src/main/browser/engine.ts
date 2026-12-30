@@ -100,7 +100,7 @@ export class BrowserEngine {
     this.context.setDefaultNavigationTimeout(this.o.actionTimeoutMs);
     await this.context.route('**/*', async (route) => {
       const url = route.request().url();
-      const d = this.access().decideRequest(url);
+      const d = this.access().decideRequest(url, route.request().method());
       if (d.allowed) return route.continue();
       this.noteBlocked(url, d.reason ?? '차단');
       return route.abort('blockedbyclient');
@@ -766,6 +766,55 @@ export class BrowserEngine {
     const page = this.page;
     if (!page || this.state === 'closed') return false;
     return (await page.locator('input[type=password]').count()) > 0;
+  }
+
+  async countSelector(selector: string): Promise<number> {
+    const page = this.page;
+    if (!page || this.state === 'closed') return 0;
+    return page.locator(selector).count();
+  }
+
+  async readAttribute(selector: string, name: string): Promise<string | null> {
+    const page = this.requireAgent();
+    const loc = page.locator(selector).first();
+    if ((await loc.count()) === 0) return null;
+    return loc.getAttribute(name);
+  }
+
+  screenGeneration(): number {
+    return this.generation;
+  }
+
+  /** 시험용: 현재 페이지에서 요청을 보내 정책이 메서드·오리진을 막는지 확인한다. */
+  async probeFetch(url: string, method: string): Promise<void> {
+    const page = this.requireAgent();
+    await page.evaluate(
+      async ({ target, verb }) => {
+        try {
+          await fetch(target, { method: verb, mode: 'cors' });
+        } catch {
+          /* 정책 차단 또는 네트워크 실패 */
+        }
+      },
+      { target: url, verb: method },
+    );
+  }
+
+  /** 시험용: 절대 URL 이동을 시도해 허용 범위 밖이면 차단한다. */
+  async probeNavigate(url: string): Promise<void> {
+    const page = this.requireAgent();
+    const d = this.access().decideRequest(url, 'GET');
+    if (!d.allowed) {
+      this.noteBlocked(url, d.reason ?? '차단');
+      throw new BrowserEngineError('blocked_navigation', d.reason ?? '허용되지 않은 경로');
+    }
+    await page.goto(url, { waitUntil: 'domcontentloaded' }).catch(() => undefined);
+    const after = this.access().decideRequest(page.url(), 'GET');
+    if (!after.allowed && page.url() !== 'about:blank') {
+      this.noteBlocked(page.url(), '이동 대상 차단');
+      await page.goto('about:blank').catch(() => undefined);
+      throw new BrowserEngineError('blocked_navigation', '이동 대상이 허용 범위 밖입니다');
+    }
   }
 
   /** 화면에 보이는 표를 DOM 기준으로 읽는다. 모델 응답은 사용하지 않는다. */

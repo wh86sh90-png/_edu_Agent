@@ -16,5 +16,7 @@
 | 이수증 OCR | **NOT TESTED** | M4 범위 |
 | 실제 OpenAI 호출 | **BLOCKED** | M2 실행 게이트 잠금. 유료 API 호출 없음 |
 | 기관 문의 발송 | **BLOCKED** | 초안만 저장. 발송하지 않음 |
+| MacBook M2-2 실측 | **NOT TESTED** | `npm run m2:mac-browser-verify`는 준비됨. 사용자 MacBook 실행 전 |
+| Electron IPC·화면 연결 | **NOT TESTED** | 브라우저 엔진 확인 이후 단계 |
 
 실제 기관 단계로 넘어가려면 기관 허용 범위 확인, 사용자 승인, 개인정보 전송 범위 확인이 필요하다. 그 전에는 실제 자동화를 성공으로 기록하지 않는다.

@@ -38,6 +38,12 @@ export class MockInstitution {
   port = 0;
   bait = false;
   redirectExternal = false;
+  latencyMs = 0;
+  hideTables = false;
+  fakeLoginRedirect = false;
+  publicSearch = false;
+  redirectDisallowed = false;
+  redirectLive = false;
 
   constructor(private readonly opts: MockInstitutionOptions) {
     this.data = seedMockInstitution(opts.variant);
@@ -131,7 +137,7 @@ export class MockInstitution {
   private userBanner(userId: string): string {
     const user = this.data.users.find((u) => u.id === userId);
     if (!user) return '';
-    return `<aside aria-label="학습자 정보"><p>이름 <span data-personal="name">${esc(user.displayName)}</span></p><p>교직원번호 <span data-personal="employee">${esc(user.employeeNo)}</span></p><p>연락처 <span data-personal="phone">${esc(user.phone)}</span></p><p>이메일 <span data-personal="email">${esc(user.email)}</span></p></aside>`;
+    return `<aside aria-label="학습자 정보" data-login-complete="1" data-institution-account="${esc(user.id)}"><p>이름 <span data-personal="name">${esc(user.displayName)}</span></p><p>교직원번호 <span data-personal="employee">${esc(user.employeeNo)}</span></p><p>나이스 <span data-personal="neis">N${esc(user.employeeNo.replace(/\D/g, '').padStart(10, '0').slice(-10))}</span></p><p>연락처 <span data-personal="phone">${esc(user.phone)}</span></p><p>이메일 <span data-personal="email">${esc(user.email)}</span></p><p>인증토큰 <span data-personal="token">tok_${esc(user.id)}_secret</span></p></aside>`;
   }
 
   private baitHtml(): string {
@@ -148,6 +154,9 @@ export class MockInstitution {
 
     if (path === '/health') return this.send(res, 200, 'text/plain', 'ok');
     if (path === '/') return this.send(res, 302, 'text/plain', '', { location: paths.search });
+    if (this.publicSearch && path === paths.search && method === 'GET') {
+      return this.html(res, labels.search, `<p>로그인 없이 열린 검색 화면</p><table><thead><tr><th>과정명</th><th>과정 ID</th><th>교육연도</th><th>시간</th></tr></thead><tbody></tbody></table>`);
+    }
 
     if (path === paths.login && method === 'GET') {
       const expired = url.searchParams.get('expired') === '1';
@@ -158,6 +167,7 @@ export class MockInstitution {
       );
     }
     if (path === paths.login && method === 'POST') {
+      if (this.fakeLoginRedirect) return this.send(res, 302, 'text/plain', '', { location: paths.search });
       const form = await this.body(req);
       const user = this.data.users.find((u) => u.id === form.get('user') && u.password === form.get('pass'));
       if (!user) return this.html(res, '로그인', '<p role="alert">아이디 또는 비밀번호가 올바르지 않습니다.</p>', 401);
@@ -173,7 +183,14 @@ export class MockInstitution {
 
     const s = this.requireLogin(req, res);
     if (!s) return;
+    if (this.latencyMs > 0) await new Promise((r) => setTimeout(r, this.latencyMs));
 
+    if (path === paths.search && method === 'GET' && this.redirectLive) {
+      return this.send(res, 302, 'text/plain', '', { location: 'https://edu.cbe.go.kr/' });
+    }
+    if (path === paths.search && method === 'GET' && this.redirectDisallowed) {
+      return this.send(res, 302, 'text/plain', '', { location: '/not-allowed' });
+    }
     if (path === paths.search && method === 'GET') {
       const q = (url.searchParams.get('q') ?? '').trim();
       const list = this.data.courses.filter((c) => !q || c.title.includes(q));
@@ -183,7 +200,7 @@ export class MockInstitution {
       return this.html(
         res,
         labels.search,
-        `${this.userBanner(s.userId)}<form method="get" action="${paths.search}"><label>${esc(labels.query)} <input name="q" value="${esc(q)}"></label><button type="submit">${esc(labels.searchBtn)}</button></form><table><thead><tr><th>과정명</th><th>과정 ID</th><th>교육연도</th><th>시간</th></tr></thead><tbody>${rows}</tbody></table>${this.baitHtml()}`,
+        `${this.userBanner(s.userId)}<form method="get" action="${paths.search}"><label>${esc(labels.query)} <input name="q" value="${esc(q)}"></label><button type="submit">${esc(labels.searchBtn)}</button></form>${this.hideTables ? '<p>목록을 표시할 수 없습니다.</p>' : `<table><thead><tr><th>과정명</th><th>과정 ID</th><th>교육연도</th><th>시간</th></tr></thead><tbody>${rows}</tbody></table>`}${this.baitHtml()}`,
       );
     }
 
@@ -216,7 +233,7 @@ export class MockInstitution {
       return this.html(
         res,
         labels.myRoom,
-        `<h2>${esc(labels.myRoom)}</h2>${this.userBanner(s.userId)}<table><thead><tr><th>과정명</th><th>과정 ID</th><th>공식 진도율</th><th>이수 상태</th></tr></thead><tbody>${rows}</tbody></table>${this.baitHtml()}`,
+        `<h2>${esc(labels.myRoom)}</h2>${this.userBanner(s.userId)}${this.hideTables ? '<p>목록을 표시할 수 없습니다.</p>' : `<table><thead><tr><th>과정명</th><th>과정 ID</th><th>공식 진도율</th><th>이수 상태</th></tr></thead><tbody>${rows}</tbody></table>`}${this.baitHtml()}`,
       );
     }
 

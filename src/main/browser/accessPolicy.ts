@@ -4,7 +4,7 @@ export type { NavigationDecision };
 
 /** 브라우저 엔진이 이동·요청을 검사할 때 쓰는 접근 정책. 기관 화면 문구에 묶이지 않는다. */
 export interface BrowserAccessPolicy {
-  decideRequest(rawUrl: string): NavigationDecision;
+  decideRequest(rawUrl: string, method?: string): NavigationDecision;
   resolveNavigation(path: unknown): string;
   isSensitiveUrl(url: string): boolean;
 }

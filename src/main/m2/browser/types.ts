@@ -26,6 +26,9 @@ export interface InstitutionBrowserProfile {
   searchSubmitSelector: string;
   expiredNotice: RegExp;
   personalLabels: string[];
+  /** 로그인 완료를 화면 근거로 확인할 때 읽는 계정 표시. 경로 변경만으로 성공 처리하지 않는다. */
+  institutionAccountSelector: string;
+  loggedInMarkerSelector: string;
 }
 
 export interface CourseSearchHit {
@@ -42,19 +45,35 @@ export interface MyRoomRow {
   completed: boolean;
 }
 
+/** 모델에 보내는 최소 업무 필드. 원본 DOM 전체와 개인정보는 넣지 않는다. */
 export interface ModelScreenPayload {
   institutionId: string;
   screen: ScreenKind;
-  url: string;
-  title: string;
-  text: string;
-  elements: Array<{ ref: string; role: string; name: string }>;
   loginState: LoginState;
+  courses?: Array<{ title: string; externalCourseId: string; educationYear: number; hours: number }>;
+  myRoom?: Array<{ title: string; externalCourseId: string; progressPercent: number | null; completed: boolean }>;
+}
+
+export interface LookupResult<T> {
+  ok: true;
+  data: T;
+}
+
+export class BrowserLookupError extends Error {
+  constructor(
+    readonly code: 'login_required' | 'expired' | 'identity_mismatch' | 'recognition_failed' | 'control_changed' | 'blocked',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'BrowserLookupError';
+  }
 }
 
 export interface SessionView {
   institutionId: string;
   userId: string;
+  institutionAccountId: string;
+  identityConfirmed: boolean;
   loginState: LoginState;
   control: SessionControl;
   url: string;

@@ -29,7 +29,9 @@ function profileFromMock(
     searchInputSelector: 'input[name=q]',
     searchSubmitSelector: 'form button[type=submit]',
     expiredNotice: /로그인이 만료/,
-    personalLabels: ['이름', '교직원번호', '연락처', '이메일'],
+    personalLabels: ['이름', '교직원번호', '나이스', 'NEIS', '연락처', '이메일'],
+    institutionAccountSelector: '[data-institution-account]',
+    loggedInMarkerSelector: '[data-login-complete="1"]',
   };
 }
 

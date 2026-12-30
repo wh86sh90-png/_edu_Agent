@@ -1,7 +1,7 @@
 import type { BrowserEngine } from '../../browser/engine';
 import type { PageSnapshot } from '../../browser/types';
-import { redactPersonal } from './privacy';
 import type { CourseSearchHit, InstitutionBrowserProfile, LoginState, MyRoomRow, ScreenKind } from './types';
+import { BrowserLookupError } from './types';
 
 export interface ScreenRecognition {
   screen: ScreenKind;
@@ -9,6 +9,9 @@ export interface ScreenRecognition {
   snapshot: PageSnapshot;
   courses: CourseSearchHit[];
   myRoom: MyRoomRow[];
+  tableCount: number;
+  institutionAccount: string | null;
+  loggedInMarker: boolean;
 }
 
 function pathnameOf(url: string): string {
@@ -27,13 +30,6 @@ export function classifyScreen(url: string, text: string, hasPassword: boolean, 
   if (path === profile.myRoomPath) return 'my_room';
   if (profile.allowedPathPatterns.some((re) => re.test(path)) && path !== '/' && path !== '/health') return 'course';
   return 'other';
-}
-
-export function loginStateFromScreen(screen: ScreenKind, text: string, profile: InstitutionBrowserProfile): LoginState {
-  if (screen === 'expired' || profile.expiredNotice.test(text)) return 'expired';
-  if (screen === 'login') return 'logged_out';
-  if (screen === 'search' || screen === 'my_room' || screen === 'course') return 'logged_in';
-  return 'auth_required';
 }
 
 function parseCourseId(href: string | null, text: string): string {
@@ -79,26 +75,39 @@ export function parseMyRoomTables(tables: Array<Array<Array<{ text: string; href
 }
 
 export async function recognizeScreen(engine: BrowserEngine, profile: InstitutionBrowserProfile): Promise<ScreenRecognition> {
-  const snapshot = await engine.snapshot();
+  let snapshot: PageSnapshot;
+  try {
+    snapshot = await engine.snapshot();
+  } catch (e) {
+    throw new BrowserLookupError('recognition_failed', e instanceof Error ? e.message : '화면 인식에 실패했습니다');
+  }
   const hasPassword = await engine.hasPasswordField();
   const screen = classifyScreen(snapshot.url, snapshot.text, hasPassword, profile);
-  const loginState = loginStateFromScreen(screen, snapshot.text, profile);
+  const loggedInMarker = (await engine.countSelector(profile.loggedInMarkerSelector)) > 0;
+  const institutionAccount = loggedInMarker ? await engine.readAttribute(profile.institutionAccountSelector, 'data-institution-account') : null;
+  let loginState: LoginState = 'auth_required';
+  if (screen === 'expired' || profile.expiredNotice.test(snapshot.text)) loginState = 'expired';
+  else if (screen === 'login' || hasPassword) loginState = 'logged_out';
+  else if (loggedInMarker && institutionAccount) loginState = 'logged_in';
+  else if (screen === 'search' || screen === 'my_room' || screen === 'course') loginState = 'auth_required';
+
   let courses: CourseSearchHit[] = [];
   let myRoom: MyRoomRow[] = [];
+  let tableCount = 0;
   if (screen === 'search' || screen === 'my_room') {
     const tables = await engine.readVisibleTables();
+    tableCount = tables.length;
     if (screen === 'search') courses = parseSearchTables(tables);
     if (screen === 'my_room') myRoom = parseMyRoomTables(tables);
   }
-  return {
-    screen,
-    loginState,
-    snapshot: {
-      ...snapshot,
-      text: redactPersonal(snapshot.text, profile),
-      title: redactPersonal(snapshot.title, profile),
-    },
-    courses,
-    myRoom,
-  };
+  return { screen, loginState, snapshot, courses, myRoom, tableCount, institutionAccount, loggedInMarker };
+}
+
+export function assertLookupScreen(recognized: ScreenRecognition, expected: 'search' | 'my_room'): void {
+  if (recognized.screen !== expected) {
+    throw new BrowserLookupError('recognition_failed', '기대한 업무 화면을 인식하지 못했습니다');
+  }
+  if (recognized.tableCount < 1) {
+    throw new BrowserLookupError('recognition_failed', '업무 목록을 인식하지 못했습니다');
+  }
 }
