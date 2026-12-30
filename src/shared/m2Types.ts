@@ -1,6 +1,15 @@
 /** M2-1 필수교육 관리 데이터 모델. 모든 계정·조직·과정은 가상 데이터만 사용한다. */
 
-export const EDUCATION_SCHEMA_VERSION = 2;
+export const EDUCATION_SCHEMA_VERSION = 3;
+
+/**
+ * 필수교육 시간 충족 방식.
+ * 현재 기본값은 단일 인정 과정이다. 여러 과정 시간 합산은 이후 관리자 설정으로만 켠다.
+ */
+export type HoursAggregationMode = 'single_recognized_course' | 'sum_recognized_courses';
+export const DEFAULT_HOURS_AGGREGATION: HoursAggregationMode = 'single_recognized_course';
+
+export type TopicSubmissionStatus = 'not_submitted' | 'submitted';
 
 export type Role = 'central_admin' | 'learner';
 
@@ -146,7 +155,20 @@ export interface CourseResult {
   updatedAt: string;
 }
 
-/** 필수교육 배정. 선택 과정과 충족 여부는 과정별 실적에서 계산한다. */
+/** 필수교육 주제의 제출 사실. 선택한 과정의 이수증 상태와 별도로 보존한다. */
+export interface TopicSubmission {
+  status: TopicSubmissionStatus;
+  /** 제출을 뒷받침하는 인정 과정. 제출 전이면 null. */
+  evidenceCourseId: string | null;
+  submittedAt: string | null;
+}
+
+/** 시간 충족 규칙. 합산은 확장 지점이며 M2-1 기본값은 단일 과정이다. */
+export interface FulfillmentSettings {
+  hoursAggregation: HoursAggregationMode;
+}
+
+/** 필수교육 배정. 선택 과정과 주제 제출을 과정별 실적과 분리한다. */
 export interface PersonalTrainingRecord {
   id: string;
   assignmentId: string;
@@ -154,6 +176,7 @@ export interface PersonalTrainingRecord {
   topicId: string;
   /** 현재 선택한 과정. 이전 과정 실적은 courseResults에 남는다. */
   courseId: string | null;
+  topicSubmission: TopicSubmission;
   updatedAt: string;
 }
 
@@ -184,6 +207,7 @@ export interface EducationSnapshot {
   assignments: Assignment[];
   records: PersonalTrainingRecord[];
   courseResults: CourseResult[];
+  fulfillmentSettings: FulfillmentSettings;
   learningSupport: LearningSupportPreference[];
   audit: AuditEvent[];
 }
@@ -212,9 +236,14 @@ export interface LearnerTopicView {
   progressPercent: number | null;
   /** 선택한 과정의 공식 이수 상태 */
   courseCompletionStatus: CompletionStatus;
-  /** 인정 과정 중 하나라도 공식 이수하면 충족 */
+  /** 요구시간 이상인 인정 과정의 공식 이수로 충족. 기본은 단일 과정. */
   completionStatus: CompletionStatus;
+  /** 현재 선택한 과정의 이수증 상태 */
   certificateStatus: CertificateStatus;
+  /** 필수교육 주제의 제출 사실. 과정을 바꿔도 유지한다. */
+  topicSubmissionStatus: TopicSubmissionStatus;
+  submissionEvidenceCourseId: string | null;
+  submittedAt: string | null;
   courseTitle: string | null;
   institutionName: string | null;
   progressSource: SourceStamp | null;

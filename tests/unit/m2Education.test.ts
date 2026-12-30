@@ -133,6 +133,9 @@ describe('M2-1 교육 관리', () => {
     await svc.transitionCertificate(admin.sessionId, 1, 'asg-1', 'submit');
     mine = await svc.myTopics(learner.sessionId, 2);
     expect(mine[0]?.certificateStatus).toBe('submitted');
+    expect(mine[0]?.topicSubmissionStatus).toBe('submitted');
+    expect(mine[0]?.submissionEvidenceCourseId).toBe('course-danjae-privacy-2026');
+    expect(mine[0]?.submittedAt).toBe('2026-05-31T15:00:00.000Z');
     expect(mine[0]?.completionStatus).toBe('completed');
   });
 
@@ -311,8 +314,162 @@ describe('M2-1 교육 관리', () => {
     expect(view.courseCompletionStatus).toBe('not_completed');
     expect(view.completionStatus).toBe('completed');
     expect(view.certificateStatus).toBe('not_registered');
+    expect(view.topicSubmissionStatus).toBe('not_submitted');
     const listed = await svc.topicsForUser(learner.sessionId, 2, 'user-learner-1');
     expect(listed[0]?.completionStatus).toBe('completed');
+  });
+
+  it('인정 과정 A를 제출한 뒤 과정 B로 바꿔도 주제 제출과 조직 집계가 유지된다', async () => {
+    const repo = new MemoryEducationRepository(seedEducation());
+    const { svc, admin, learner, danjae, other } = await ready(repo);
+    danjae.setOfficialState('user-learner-1', 'DJ-PRIV-01', 2026, {
+      applicationStatus: 'applied', progressPercent: 100, completionStatus: 'completed', completedAt: '2026-05-01T00:00:00+09:00',
+    });
+    await svc.syncFromMock(learner.sessionId, 2, 'asg-1', 'course-danjae-privacy-2026');
+    await svc.transitionCertificate(learner.sessionId, 2, 'asg-1', 'register');
+    await svc.transitionCertificate(admin.sessionId, 1, 'asg-1', 'verify');
+    await svc.transitionCertificate(admin.sessionId, 1, 'asg-1', 'submit');
+    const before = await svc.orgSummary(admin.sessionId, 1, 2026);
+    expect(before.find((r) => r.organizationId === 'org-school-a')?.submitted).toBe(1);
+    const submittedAt = (await svc.myTopics(learner.sessionId, 2))[0]?.submittedAt;
+    other.setOfficialState('user-learner-1', 'OT-PRIV-01', 2026, {
+      applicationStatus: 'applied', progressPercent: 10, completionStatus: 'not_completed',
+    });
+    const view = await svc.syncFromMock(learner.sessionId, 2, 'asg-1', 'course-other-privacy-2026');
+    expect(view.certificateStatus).toBe('not_registered');
+    expect(view.courseCompletionStatus).toBe('not_completed');
+    expect(view.completionStatus).toBe('completed');
+    expect(view.topicSubmissionStatus).toBe('submitted');
+    expect(view.submissionEvidenceCourseId).toBe('course-danjae-privacy-2026');
+    expect(view.submittedAt).toBe(submittedAt);
+    const after = await svc.orgSummary(admin.sessionId, 1, 2026);
+    expect(after.find((r) => r.organizationId === 'org-school-a')?.submitted).toBe(1);
+    expect(after.find((r) => r.organizationId === 'org-school-a')?.completed).toBe(1);
+    const data = await repo.load();
+    const previous = data.courseResults.find((r) => r.courseId === 'course-danjae-privacy-2026');
+    expect(previous?.certificate.status).toBe('submitted');
+    expect(data.records.find((r) => r.assignmentId === 'asg-1')?.topicSubmission).toEqual({
+      status: 'submitted',
+      evidenceCourseId: 'course-danjae-privacy-2026',
+      submittedAt,
+    });
+  });
+
+  it('요구시간보다 짧은 인정 과정 이수는 필수교육을 충족하지 않는다', async () => {
+    const repo = new MemoryEducationRepository(seedEducation());
+    const { svc, admin, learner, danjae } = await ready(repo);
+    const short = await svc.registerCourse(admin.sessionId, 1, {
+      institutionId: 'inst-danjae-mock', externalCourseId: 'DJ-SHORT', educationYear: 2026, title: '짧은 과정', hours: 1,
+    });
+    await svc.recognizeCourse(admin.sessionId, 1, 'topic-privacy-2026', short.id);
+    danjae.setOfficialState('user-learner-1', 'DJ-SHORT', 2026, {
+      applicationStatus: 'applied', progressPercent: 100, completionStatus: 'completed', completedAt: '2026-05-01T00:00:00+09:00',
+    });
+    const view = await svc.syncFromMock(learner.sessionId, 2, 'asg-1', short.id);
+    expect(view.courseCompletionStatus).toBe('completed');
+    expect(view.completionStatus).toBe('not_completed');
+    await svc.transitionCertificate(learner.sessionId, 2, 'asg-1', 'register');
+    await svc.transitionCertificate(admin.sessionId, 1, 'asg-1', 'verify');
+    await svc.transitionCertificate(admin.sessionId, 1, 'asg-1', 'submit');
+    const after = await svc.myTopics(learner.sessionId, 2);
+    expect(after[0]?.certificateStatus).toBe('submitted');
+    expect(after[0]?.topicSubmissionStatus).toBe('not_submitted');
+    const summary = await svc.orgSummary(admin.sessionId, 1, 2026);
+    expect(summary.find((r) => r.organizationId === 'org-school-a')?.completed).toBe(0);
+    expect(summary.find((r) => r.organizationId === 'org-school-a')?.submitted).toBe(0);
+  });
+
+  it('요구시간 이상인 인정 과정 이수는 필수교육을 충족한다', async () => {
+    const { svc, learner, danjae } = await ready(new MemoryEducationRepository(seedEducation()));
+    danjae.setOfficialState('user-learner-1', 'DJ-PRIV-01', 2026, {
+      applicationStatus: 'applied', progressPercent: 100, completionStatus: 'completed', completedAt: '2026-05-01T00:00:00+09:00',
+    });
+    const view = await svc.syncFromMock(learner.sessionId, 2, 'asg-1', 'course-danjae-privacy-2026');
+    expect(view.requiredHours).toBe(2);
+    expect(view.courseCompletionStatus).toBe('completed');
+    expect(view.completionStatus).toBe('completed');
+  });
+
+  it('조직 집계는 주제 충족·제출과 교육연도 필터가 일치한다', async () => {
+    const repo = new MemoryEducationRepository(seedEducation());
+    const { svc, admin, learner, danjae, other } = await ready(repo);
+    danjae.setOfficialState('user-learner-1', 'DJ-PRIV-01', 2026, {
+      applicationStatus: 'applied', progressPercent: 100, completionStatus: 'completed', completedAt: '2026-05-01T00:00:00+09:00',
+    });
+    await svc.syncFromMock(learner.sessionId, 2, 'asg-1', 'course-danjae-privacy-2026');
+    await svc.transitionCertificate(learner.sessionId, 2, 'asg-1', 'register');
+    await svc.transitionCertificate(admin.sessionId, 1, 'asg-1', 'verify');
+    await svc.transitionCertificate(admin.sessionId, 1, 'asg-1', 'submit');
+    other.setOfficialState('user-learner-1', 'OT-PRIV-01', 2026, {
+      applicationStatus: 'applied', progressPercent: 5, completionStatus: 'not_completed',
+    });
+    await svc.syncFromMock(learner.sessionId, 2, 'asg-1', 'course-other-privacy-2026');
+    const year2026 = await svc.orgSummary(admin.sessionId, 1, 2026);
+    const school = year2026.find((r) => r.organizationId === 'org-school-a');
+    const mine = (await svc.myTopics(learner.sessionId, 2)).find((t) => t.topicId === 'topic-privacy-2026');
+    expect(mine?.completionStatus).toBe('completed');
+    expect(mine?.topicSubmissionStatus).toBe('submitted');
+    expect(school?.completed).toBe(1);
+    expect(school?.submitted).toBe(1);
+    await svc.saveTopic(admin.sessionId, 1, {
+      educationYear: 2027, title: '개인정보 보호 교육', description: '2027',
+      requiredHours: 2, completionDeadline: '2027-12-31', certificateSubmissionDeadline: '2028-01-15', targets: [{ kind: 'all' }],
+    });
+    const year2027 = await svc.orgSummary(admin.sessionId, 1, 2027);
+    expect(year2027.find((r) => r.organizationId === 'org-school-a')?.completed).toBe(0);
+    expect(year2027.find((r) => r.organizationId === 'org-school-a')?.submitted).toBe(0);
+    expect(year2027.find((r) => r.organizationId === 'org-school-a')?.assigned).toBe(1);
+  });
+
+  it('스키마 2 저장본은 이수·이수증을 보존한 채 주제 제출로 옮긴다', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'm2-schema2-'));
+    const file = join(dir, 'education.json');
+    const current = seedEducation();
+    const schema2 = {
+      ...current,
+      schemaVersion: 2,
+      fulfillmentSettings: undefined,
+      records: current.records.map(({ topicSubmission: _s, ...record }) => record),
+      courseResults: [{
+        id: 'result-user-learner-1-course-danjae-privacy-2026',
+        userId: 'user-learner-1',
+        courseId: 'course-danjae-privacy-2026',
+        applicationStatus: 'applied',
+        progressPercent: 100,
+        completionStatus: 'completed',
+        completedAt: '2026-05-01T00:00:00+09:00',
+        certificate: {
+          status: 'submitted',
+          fileName: 'mock-certificate.pdf',
+          registeredAt: '2026-05-02T00:00:00.000Z',
+          verifiedAt: '2026-05-03T00:00:00.000Z',
+          submittedAt: '2026-05-04T00:00:00.000Z',
+          rejectedAt: null,
+          rejectionReason: null,
+          source: 'user_manual',
+          checkedAt: '2026-05-04T00:00:00.000Z',
+        },
+        progressSource: { source: 'mock', checkedAt: '2026-05-01T00:00:00.000Z' },
+        completionSource: { source: 'mock', checkedAt: '2026-05-01T00:00:00.000Z' },
+        applicationSource: { source: 'mock', checkedAt: '2026-05-01T00:00:00.000Z' },
+        updatedAt: '2026-05-04T00:00:00.000Z',
+      }],
+    };
+    schema2.records[0] = { ...schema2.records[0]!, courseId: 'course-other-privacy-2026' };
+    writeFileSync(file, JSON.stringify(schema2));
+    const repo = new JsonEducationRepository(file, () => seedEducation());
+    const loaded = await repo.load();
+    expect(loaded.schemaVersion).toBe(3);
+    expect(loaded.fulfillmentSettings.hoursAggregation).toBe('single_recognized_course');
+    expect(loaded.courseResults[0]?.certificate.status).toBe('submitted');
+    expect(loaded.records[0]?.courseId).toBe('course-other-privacy-2026');
+    expect(loaded.records[0]?.topicSubmission).toEqual({
+      status: 'submitted',
+      evidenceCourseId: 'course-danjae-privacy-2026',
+      submittedAt: '2026-05-04T00:00:00.000Z',
+    });
+    const rewritten = JSON.parse(readFileSync(file, 'utf8')) as { schemaVersion: number };
+    expect(rewritten.schemaVersion).toBe(3);
   });
 
   it('재실행 후 초기 모의 상태가 기존 이수 기록을 덮어쓰지 않는다', async () => {

@@ -167,6 +167,7 @@ export function seedEducation(now = new Date('2026-03-02T00:00:00+09:00')): Educ
         userId: 'user-learner-1',
         topicId: 'topic-privacy-2026',
         courseId: null,
+        topicSubmission: { status: 'not_submitted', evidenceCourseId: null, submittedAt: null },
         updatedAt: at,
       },
       {
@@ -175,10 +176,12 @@ export function seedEducation(now = new Date('2026-03-02T00:00:00+09:00')): Educ
         userId: 'user-learner-2',
         topicId: 'topic-privacy-2026',
         courseId: null,
+        topicSubmission: { status: 'not_submitted', evidenceCourseId: null, submittedAt: null },
         updatedAt: at,
       },
     ],
     courseResults: [],
+    fulfillmentSettings: { hoursAggregation: 'single_recognized_course' },
     learningSupport: [
       { userId: 'user-learner-1', enabled: false, updatedAt: at },
       { userId: 'user-learner-2', enabled: false, updatedAt: at },

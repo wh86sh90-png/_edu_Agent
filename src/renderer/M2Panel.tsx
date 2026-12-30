@@ -40,6 +40,11 @@ const certificateLabel: Record<LearnerTopicView['certificateStatus'], string> = 
   rejected: '반려',
 };
 
+const topicSubmissionLabel: Record<LearnerTopicView['topicSubmissionStatus'], string> = {
+  not_submitted: '미제출',
+  submitted: '제출 완료',
+};
+
 export function M2Panel(): JSX.Element {
   const [session, setSession] = useState<SessionView | null>(null);
   const [loginId, setLoginId] = useState('admin');
@@ -59,6 +64,8 @@ export function M2Panel(): JSX.Element {
   const [newTopicTitle, setNewTopicTitle] = useState('가상 추가 필수교육');
   const [newTopicYear, setNewTopicYear] = useState('2027');
   const [summaryYear, setSummaryYear] = useState(2026);
+  const [requiredHours, setRequiredHours] = useState('2');
+  const [courseHours, setCourseHours] = useState('1');
 
   const refresh = useCallback(async () => {
     const env = await window.m2Lab.env();
@@ -130,7 +137,7 @@ export function M2Panel(): JSX.Element {
           <ul>
             {admin.topics.map((t) => (
               <li key={t.id}>
-                {t.educationYear} · {t.title} · 대상 {t.targets.map((x) => x.kind).join(', ')} · 이수기한 {t.completionDeadline} · 제출기한 {t.certificateSubmissionDeadline} · 개정 {t.revision}
+                {t.educationYear} · {t.title} · 요구 {t.requiredHours}시간 · 대상 {t.targets.map((x) => x.kind).join(', ')} · 이수기한 {t.completionDeadline} · 제출기한 {t.certificateSubmissionDeadline} · 개정 {t.revision}
               </li>
             ))}
           </ul>
@@ -143,6 +150,7 @@ export function M2Panel(): JSX.Element {
                 <option value="user">learner1</option>
               </select>
             </label>
+            <label>요구시간 <input aria-label="요구시간" value={requiredHours} onChange={(e) => setRequiredHours(e.target.value)} /></label>
             <label>이수기한 <input aria-label="이수기한" value={deadline} onChange={(e) => setDeadline(e.target.value)} /></label>
             <label>제출기한 <input aria-label="제출기한" value={submitDeadline} onChange={(e) => setSubmitDeadline(e.target.value)} /></label>
             <button
@@ -154,14 +162,14 @@ export function M2Panel(): JSX.Element {
                   educationYear: topic.educationYear,
                   title: topic.title,
                   description: topic.description,
-                  requiredHours: topic.requiredHours,
+                  requiredHours: Number(requiredHours),
                   completionDeadline: deadline,
                   certificateSubmissionDeadline: submitDeadline,
                   targets: targetOf(),
                 }));
               }}
             >
-              기한·대상 저장
+              기한·시간·대상 저장
             </button>
           </div>
           <div className="buttons">
@@ -185,13 +193,14 @@ export function M2Panel(): JSX.Element {
           <ul>
             {admin.recognitions.map((r) => {
               const course = admin.courses.find((c) => c.id === r.courseId);
-              return <li key={r.id}>{course?.title ?? r.courseId} · {course?.externalCourseId} · {course?.educationYear}</li>;
+              return <li key={r.id}>{course?.title ?? r.courseId} · {course?.externalCourseId} · {course?.educationYear} · {course?.hours ?? '-'}시간</li>;
             })}
           </ul>
           <div className="buttons">
             <label>과정 ID <input aria-label="과정 ID" value={courseExternalId} onChange={(e) => setCourseExternalId(e.target.value)} /></label>
             <label>교육연도 <input aria-label="교육연도" value={courseYear} onChange={(e) => setCourseYear(e.target.value)} /></label>
             <label>과정명 <input aria-label="과정명" value={courseTitle} onChange={(e) => setCourseTitle(e.target.value)} /></label>
+            <label>과정시간 <input aria-label="과정시간" value={courseHours} onChange={(e) => setCourseHours(e.target.value)} /></label>
             <button
               onClick={() => session && void run(async () => {
                 const created = await window.m2Lab.registerCourse(session.sessionId, {
@@ -199,7 +208,7 @@ export function M2Panel(): JSX.Element {
                   externalCourseId: courseExternalId,
                   educationYear: Number(courseYear),
                   title: courseTitle,
-                  hours: 1,
+                  hours: Number(courseHours),
                 });
                 if (!created.ok) return created;
                 const topic = admin.topics[0];
@@ -231,7 +240,7 @@ export function M2Panel(): JSX.Element {
           <h3>개인 현황</h3>
           <table>
             <thead>
-              <tr><th>배정</th><th>교육</th><th>신청</th><th>진도</th><th>이수</th><th>제출</th></tr>
+              <tr><th>배정</th><th>교육</th><th>신청</th><th>진도</th><th>이수</th><th>과정 이수증</th><th>주제 제출</th></tr>
             </thead>
             <tbody>
               {admin.records.map((row) => (
@@ -242,6 +251,7 @@ export function M2Panel(): JSX.Element {
                   <td>{progressLabel(row.progressPercent)}</td>
                   <td>{row.courseCompletionStatus === 'completed' ? '과정 이수' : '과정 미이수'} · {row.completionStatus === 'completed' ? '충족' : '미충족'}</td>
                   <td>{certificateLabel[row.certificateStatus]}</td>
+                  <td>{topicSubmissionLabel[row.topicSubmissionStatus]}{row.submissionEvidenceCourseId ? ` · ${row.submissionEvidenceCourseId}` : ''}</td>
                 </tr>
               ))}
             </tbody>
@@ -289,16 +299,17 @@ export function M2Panel(): JSX.Element {
           </p>
           <table>
             <thead>
-              <tr><th>교육</th><th>신청</th><th>진도</th><th>이수</th><th>제출</th><th>이수기한</th><th>제출기한</th><th>출처</th></tr>
+              <tr><th>교육</th><th>신청</th><th>진도</th><th>이수</th><th>과정 이수증</th><th>주제 제출</th><th>이수기한</th><th>제출기한</th><th>출처</th></tr>
             </thead>
             <tbody>
               {topics.map((t) => (
                 <tr key={t.assignmentId}>
-                  <td>{t.educationYear} {t.title}<br /><small>{t.institutionName ?? '과정 미선택'} {t.courseTitle ?? ''}</small></td>
+                  <td>{t.educationYear} {t.title} · 요구 {t.requiredHours}시간<br /><small>{t.institutionName ?? '과정 미선택'} {t.courseTitle ?? ''}</small></td>
                   <td>{applicationLabel[t.applicationStatus]}</td>
                   <td>{progressLabel(t.progressPercent)}</td>
                   <td>{t.courseCompletionStatus === 'completed' ? '과정 이수' : '과정 미이수'} · {t.completionStatus === 'completed' ? '충족' : '미충족'}</td>
                   <td>{certificateLabel[t.certificateStatus]}</td>
+                  <td>{topicSubmissionLabel[t.topicSubmissionStatus]}{t.submittedAt ? ` · ${t.submittedAt}` : ''}</td>
                   <td>{t.completionDeadline} · {t.completionDeadlineState}</td>
                   <td>{t.certificateSubmissionDeadline} · {t.submissionDeadlineState}</td>
                   <td>{t.progressSource ? `${t.progressSource.source} · ${t.progressSource.checkedAt}` : '미확인'}</td>
@@ -336,6 +347,19 @@ export function M2Panel(): JSX.Element {
                 return window.m2Lab.sync(session.sessionId, topics[0]!.assignmentId, 'course-danjae-privacy-2026');
               })}>모의 이수 반영</button>
               <button onClick={() => void run(() => window.m2Lab.certificate(session.sessionId, topics[0]!.assignmentId, 'register'))}>이수증 등록</button>
+              <button onClick={() => void run(async () => {
+                const set = await window.m2Lab.setMockState(session.sessionId, {
+                  adapterId: 'generic-mock',
+                  userId: session.userId,
+                  externalCourseId: 'OT-PRIV-01',
+                  educationYear: 2026,
+                  applicationStatus: 'applied',
+                  progressPercent: 10,
+                  completionStatus: 'not_completed',
+                });
+                if (!set.ok) return set;
+                return window.m2Lab.sync(session.sessionId, topics[0]!.assignmentId, 'course-other-privacy-2026');
+              })}>다른 인정 과정으로 전환</button>
             </div>
           )}
         </>

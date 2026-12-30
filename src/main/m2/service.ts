@@ -278,6 +278,7 @@ export class EducationService {
         userId: user.id,
         topicId: topic.id,
         courseId: null,
+        topicSubmission: { status: 'not_submitted', evidenceCourseId: null, submittedAt: null },
         updatedAt: at,
       });
     }
@@ -382,9 +383,56 @@ export class EducationService {
     return this.topicViews(await this.data(), userId);
   }
 
-  private fulfilled(data: EducationSnapshot, userId: string, topicId: string): boolean {
-    const recognized = new Set(data.recognitions.filter((r) => r.active && r.topicId === topicId).map((r) => r.courseId));
-    return data.courseResults.some((r) => r.userId === userId && recognized.has(r.courseId) && r.completionStatus === 'completed');
+  private recognizedCourseIds(data: EducationSnapshot, topicId: string): Set<string> {
+    return new Set(data.recognitions.filter((r) => r.active && r.topicId === topicId).map((r) => r.courseId));
+  }
+
+  private courseHours(data: EducationSnapshot, courseId: string): number {
+    return data.courses.find((c) => c.id === courseId)?.hours ?? 0;
+  }
+
+  /**
+   * 기본 규칙: 요구시간 이상인 인정 과정 하나를 공식 이수하면 충족한다.
+   * 확장 지점: fulfillmentSettings.hoursAggregation을 sum_recognized_courses로 바꾸면
+   * 이후 관리자 설정에서 여러 과정 시간 합산을 켤 수 있다. 현재는 합산하지 않는다.
+   */
+  private fulfilled(data: EducationSnapshot, userId: string, topic: MandatoryTopic): boolean {
+    const recognized = this.recognizedCourseIds(data, topic.id);
+    return data.courseResults.some(
+      (r) =>
+        r.userId === userId &&
+        recognized.has(r.courseId) &&
+        r.completionStatus === 'completed' &&
+        this.courseHours(data, r.courseId) >= topic.requiredHours,
+    );
+  }
+
+  private qualifyingCompletedAt(data: EducationSnapshot, userId: string, topic: MandatoryTopic): string | null {
+    const recognized = this.recognizedCourseIds(data, topic.id);
+    const matches = data.courseResults.filter(
+      (r) =>
+        r.userId === userId &&
+        r.completionStatus === 'completed' &&
+        recognized.has(r.courseId) &&
+        r.completedAt &&
+        this.courseHours(data, r.courseId) >= topic.requiredHours,
+    );
+    return matches.map((r) => r.completedAt).filter((v): v is string => Boolean(v)).sort()[0] ?? null;
+  }
+
+  private recordTopicSubmission(
+    data: EducationSnapshot,
+    record: PersonalTrainingRecord,
+    result: CourseResult,
+    topic: MandatoryTopic,
+    at: string,
+  ): void {
+    if (record.topicSubmission.status === 'submitted') return;
+    if (!this.recognizedCourseIds(data, topic.id).has(result.courseId)) return;
+    if (result.completionStatus !== 'completed') return;
+    if (this.courseHours(data, result.courseId) < topic.requiredHours) return;
+    if (!this.fulfilled(data, record.userId, topic)) return;
+    record.topicSubmission = { status: 'submitted', evidenceCourseId: result.courseId, submittedAt: at };
   }
 
   private topicViews(data: EducationSnapshot, userId: string | null): LearnerTopicView[] {
@@ -400,10 +448,8 @@ export class EducationService {
           : undefined;
         const course = record.courseId ? data.courses.find((c) => c.id === record.courseId) : undefined;
         const inst = course ? data.institutions.find((i) => i.id === course.institutionId) : undefined;
-        const fulfilled = this.fulfilled(data, a.userId, topic.id);
-        const completedAt = fulfilled
-          ? data.courseResults.find((r) => r.userId === a.userId && r.completionStatus === 'completed' && data.recognitions.some((n) => n.active && n.topicId === topic.id && n.courseId === r.courseId))?.completedAt ?? null
-          : null;
+        const fulfilled = this.fulfilled(data, a.userId, topic);
+        const completedAt = fulfilled ? this.qualifyingCompletedAt(data, a.userId, topic) : null;
         return {
           assignmentId: a.id,
           topicId: topic.id,
@@ -416,13 +462,16 @@ export class EducationService {
           submissionDeadlineState: deadlineState(
             topic.certificateSubmissionDeadline,
             now,
-            selected?.certificate.status === 'submitted' ? selected.certificate.submittedAt : null,
+            record.topicSubmission.status === 'submitted' ? record.topicSubmission.submittedAt : null,
           ),
           applicationStatus: selected?.applicationStatus ?? 'not_applied',
           progressPercent: selected ? selected.progressPercent : null,
           courseCompletionStatus: selected?.completionStatus ?? 'not_completed',
           completionStatus: fulfilled ? 'completed' : 'not_completed',
           certificateStatus: selected?.certificate.status ?? 'not_registered',
+          topicSubmissionStatus: record.topicSubmission.status,
+          submissionEvidenceCourseId: record.topicSubmission.evidenceCourseId,
+          submittedAt: record.topicSubmission.submittedAt,
           courseTitle: course?.title ?? null,
           institutionName: inst?.name ?? null,
           progressSource: selected?.progressSource ?? null,
@@ -583,6 +632,9 @@ export class EducationService {
         cert.status = 'submitted';
         cert.submittedAt = at;
         cert.checkedAt = at;
+        const topic = data.topics.find((t) => t.id === assignment.topicId);
+        if (!topic) throw new EducationError('필수교육을 찾을 수 없습니다.');
+        this.recordTopicSubmission(data, record, result, topic, at);
       } else {
         if (cert.status === 'not_registered' || cert.status === 'submitted') throw new EducationError('반려할 수 있는 상태가 아닙니다.');
         cert.status = 'rejected';
@@ -659,16 +711,17 @@ export class EducationService {
           ? data.courseResults.find((r) => r.userId === record.userId && r.courseId === record.courseId)
           : undefined;
         const application = selected?.applicationStatus ?? 'not_applied';
-        const fulfilled = topic ? this.fulfilled(data, record.userId, topic.id) : false;
+        const fulfilled = topic ? this.fulfilled(data, record.userId, topic) : false;
+        const submitted = record.topicSubmission.status === 'submitted';
         if (application === 'not_applied') row.notApplied += 1;
         if (application === 'pending') row.pending += 1;
         if (application === 'applied' && !fulfilled) row.inProgress += 1;
         if (fulfilled) row.completed += 1;
-        if (selected?.certificate.status === 'submitted') row.submitted += 1;
+        if (submitted) row.submitted += 1;
         if (topic && !fulfilled && deadlineState(topic.completionDeadline, now, null) === 'overdue') row.completionOverdue += 1;
         if (
           topic &&
-          selected?.certificate.status !== 'submitted' &&
+          !submitted &&
           deadlineState(topic.certificateSubmissionDeadline, now, null) === 'overdue'
         ) {
           row.submissionOverdue += 1;

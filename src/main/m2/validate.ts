@@ -1,4 +1,5 @@
 import {
+  DEFAULT_HOURS_AGGREGATION,
   EDUCATION_SCHEMA_VERSION,
   type ApplicationStatus,
   type CertificateRecord,
@@ -8,6 +9,7 @@ import {
   type EducationSnapshot,
   type InfoSource,
   type PersonalTrainingRecord,
+  type TopicSubmission,
 } from '../../shared/m2Types';
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -83,9 +85,91 @@ function checkCourseResult(row: Record<string, unknown>): void {
   checkCertificate(row.certificate, completion);
 }
 
+export function emptyTopicSubmission(): TopicSubmission {
+  return { status: 'not_submitted', evidenceCourseId: null, submittedAt: null };
+}
+
+function recognizedCourseIds(raw: Record<string, unknown>, topicId: string): Set<string> {
+  const ids = new Set<string>();
+  if (!Array.isArray(raw.recognitions)) return ids;
+  for (const item of raw.recognitions) {
+    if (!isObj(item) || item.active === false) continue;
+    if (item.topicId === topicId && typeof item.courseId === 'string') ids.add(item.courseId);
+  }
+  return ids;
+}
+
+function courseHoursOf(raw: Record<string, unknown>, courseId: string): number | null {
+  if (!Array.isArray(raw.courses)) return null;
+  const course = raw.courses.find((item) => isObj(item) && item.id === courseId);
+  if (!isObj(course) || typeof course.hours !== 'number') return null;
+  return course.hours;
+}
+
+function topicHoursOf(raw: Record<string, unknown>, topicId: string): number | null {
+  if (!Array.isArray(raw.topics)) return null;
+  const topic = raw.topics.find((item) => isObj(item) && item.id === topicId);
+  if (!isObj(topic) || typeof topic.requiredHours !== 'number') return null;
+  return topic.requiredHours;
+}
+
+/** 스키마 2 이전 제출은 선택 과정 이수증에 묶여 있었다. 충족한 인정 과정의 제출만 주제 제출로 옮긴다. */
+function backfillTopicSubmission(raw: Record<string, unknown>, record: Record<string, unknown>, results: CourseResult[]): TopicSubmission {
+  const topicId = String(record.topicId);
+  const userId = String(record.userId);
+  const required = topicHoursOf(raw, topicId);
+  const recognized = recognizedCourseIds(raw, topicId);
+  let chosen: { courseId: string; submittedAt: string } | null = null;
+  for (const result of results) {
+    if (result.userId !== userId || result.certificate.status !== 'submitted' || !result.certificate.submittedAt) continue;
+    if (!recognized.has(result.courseId)) continue;
+    const hours = courseHoursOf(raw, result.courseId);
+    if (required === null || hours === null || hours < required) continue;
+    if (!chosen || result.certificate.submittedAt < chosen.submittedAt) {
+      chosen = { courseId: result.courseId, submittedAt: result.certificate.submittedAt };
+    }
+  }
+  if (!chosen) return emptyTopicSubmission();
+  return { status: 'submitted', evidenceCourseId: chosen.courseId, submittedAt: chosen.submittedAt };
+}
+
+function migrateSchema2(raw: Record<string, unknown>): Record<string, unknown> {
+  const results = Array.isArray(raw.courseResults) ? (raw.courseResults as CourseResult[]) : [];
+  const records = Array.isArray(raw.records) ? raw.records : [];
+  const nextRecords = records.map((item) => {
+    if (!isObj(item)) throw new Error('저장 데이터 검증 실패: records');
+    const existing = isObj(item.topicSubmission) ? item.topicSubmission : null;
+    const topicSubmission = existing?.status === 'submitted'
+      && typeof existing.evidenceCourseId === 'string'
+      && typeof existing.submittedAt === 'string'
+      ? {
+          status: 'submitted' as const,
+          evidenceCourseId: existing.evidenceCourseId,
+          submittedAt: existing.submittedAt,
+        }
+      : backfillTopicSubmission(raw, item, results);
+    return { ...item, topicSubmission };
+  });
+  return {
+    ...raw,
+    schemaVersion: EDUCATION_SCHEMA_VERSION,
+    records: nextRecords,
+    fulfillmentSettings: {
+      // 합산은 확장 지점이다. 마이그레이션과 기본값은 단일 인정 과정을 유지한다.
+      hoursAggregation: DEFAULT_HOURS_AGGREGATION,
+    },
+  };
+}
+
 /** 스키마 1 기록을 과정별 실적으로 옮긴다. 기존 이수·이수증은 해당 과정에 남긴다. */
 export function migrateSnapshot(raw: unknown): unknown {
-  if (!isObj(raw) || raw.schemaVersion !== 1) return raw;
+  let current = raw;
+  if (isObj(current) && current.schemaVersion === 1) current = migrateSchema1(current);
+  if (isObj(current) && current.schemaVersion === 2) current = migrateSchema2(current);
+  return current;
+}
+
+function migrateSchema1(raw: Record<string, unknown>): Record<string, unknown> {
   const records = Array.isArray(raw.records) ? raw.records : [];
   const courseResults: CourseResult[] = [];
   const nextRecords: PersonalTrainingRecord[] = [];
@@ -117,10 +201,11 @@ export function migrateSnapshot(raw: unknown): unknown {
       userId: String(item.userId),
       topicId: String(item.topicId),
       courseId,
+      topicSubmission: emptyTopicSubmission(),
       updatedAt: typeof item.updatedAt === 'string' ? item.updatedAt : new Date(0).toISOString(),
     });
   }
-  return { ...raw, schemaVersion: EDUCATION_SCHEMA_VERSION, records: nextRecords, courseResults };
+  return { ...raw, schemaVersion: 2, records: nextRecords, courseResults };
 }
 
 /** 저장된 스냅샷을 검증한다. 실패하면 호출자가 기존 파일을 덮어쓰지 않는다. */
@@ -146,6 +231,8 @@ export function validateSnapshot(input: unknown): EducationSnapshot {
   ]) {
     requireArray(raw, key);
   }
+  if (!isObj(raw.fulfillmentSettings)) throw new Error('저장 데이터 검증 실패: 충족 규칙');
+  oneOf(raw.fulfillmentSettings.hoursAggregation, ['single_recognized_course'] as const, '교육시간 충족 방식');
 
   const orgIds = new Set((raw.organizations as Array<Record<string, unknown>>).map((o) => text(o.id, '조직 ID')));
   const userIds = new Set<string>();
@@ -209,6 +296,16 @@ export function validateSnapshot(input: unknown): EducationSnapshot {
   for (const record of raw.records as Array<Record<string, unknown>>) {
     if (!assignmentIds.has(String(record.assignmentId))) throw new Error('저장 데이터 검증 실패: 현황 배정');
     if (record.courseId !== null && !courseIds.has(String(record.courseId))) throw new Error('저장 데이터 검증 실패: 선택 과정');
+    if (!isObj(record.topicSubmission)) throw new Error('저장 데이터 검증 실패: 주제 제출');
+    const submission = oneOf(record.topicSubmission.status, ['not_submitted', 'submitted'] as const, '주제 제출 상태');
+    if (submission === 'submitted') {
+      if (typeof record.topicSubmission.evidenceCourseId !== 'string' || !courseIds.has(record.topicSubmission.evidenceCourseId)) {
+        throw new Error('저장 데이터 검증 실패: 제출 근거 과정');
+      }
+      if (typeof record.topicSubmission.submittedAt !== 'string') throw new Error('저장 데이터 검증 실패: 제출 시각');
+    } else if (record.topicSubmission.evidenceCourseId !== null || record.topicSubmission.submittedAt !== null) {
+      throw new Error('저장 데이터 검증 실패: 미제출 주제');
+    }
   }
 
   const resultKeys = new Set<string>();

@@ -49,7 +49,7 @@ export class JsonEducationRepository implements EducationRepository {
     try {
       const parsed = JSON.parse(raw) as { schemaVersion?: number };
       const valid = validateSnapshot(parsed);
-      if (parsed.schemaVersion === 1) await this.write(valid);
+      if (parsed.schemaVersion !== valid.schemaVersion) await this.write(valid);
       return valid;
     } catch (e) {
       const detail = e instanceof Error ? e.message : '검증 실패';

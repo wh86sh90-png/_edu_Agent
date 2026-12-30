@@ -113,7 +113,7 @@ try {
   await shot('m2_admin_org_summary.png', '.m2-panel h3:last-of-type');
 
   await fill('이수기한', '2026-11-30');
-  await click('기한·대상 저장');
+  await click('기한·시간·대상 저장');
   text = await waitFor('필수교육 기준 변경');
   check('기한 변경과 이력', text.includes('이수기한 2026-11-30') && text.includes('필수교육 기준 변경'));
   await shot('m2_admin_deadline_history.png');
@@ -140,7 +140,7 @@ try {
   await waitFor('이수 완료');
   await click('이수증 등록');
   text = await waitFor('등록');
-  check('이수 완료와 이수증 등록', text.includes('충족') && text.includes('등록'));
+  check('이수 완료와 이수증 등록', text.includes('충족') && text.includes('등록') && text.includes('미제출'));
   await click('학습 지원 전환');
   text = await waitFor('학습 지원: 활성화');
   check('학습 지원 활성화', text.includes('학습 지원: 활성화'));
@@ -159,8 +159,18 @@ try {
   text = await waitFor('검증');
   await click('asg-1 제출');
   text = await waitFor('제출');
-  check('관리자 이수증 검증과 제출', text.includes('검증') || text.includes('제출'));
+  check('관리자 이수증 검증과 제출', text.includes('제출 완료'));
   await shot('m2_admin_certificate_submit.png', '.m2-panel h3:last-of-type');
+  await click('M2 로그아웃');
+  await waitFor('M2 로그인');
+  await fill('M2 로그인 아이디', 'learner1');
+  await fill('M2 비밀번호', 'mock-learner-pass');
+  await click('M2 로그인');
+  await waitFor('가상 교원 1');
+  await click('다른 인정 과정으로 전환');
+  text = await waitFor('개인정보 보호 공통과정');
+  check('과정 전환 후 주제 제출 유지', text.includes('제출 완료') && text.includes('미등록'));
+  await shot('m2_learner_course_switch.png');
 
   const session = await evaluate('window.m2Lab.session()');
   const mine = await evaluate(`window.m2Lab.myTopics(${JSON.stringify('SESSION')})`.replace('"SESSION"', JSON.stringify(session.value.sessionId)));
