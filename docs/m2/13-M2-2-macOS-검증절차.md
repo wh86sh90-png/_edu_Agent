@@ -4,7 +4,9 @@
 - 대상: 사용자 MacBook
 - 범위: 가상 계정과 루프백 모의 기관만 사용한다. 실제 연수기관 로그인, 수강 신청, 유료 API 호출은 하지 않는다.
 - M1 API Key, `api-budget.m1-openai.json`, 이전 검증 결과와 이력은 초기화하지 않는다.
-- 병합: 이 PR은 사용자 검토 전이다. 병합하지 않는다.
+- 기준 커밋: `b8ffb9bc41fa35ac5d394e467e2bd1382cb223c2`
+- 병합: 사용자가 MacBook 실측을 완료하고 병합을 승인했다. MacBook 결과는 사용자가 보고한 사실이다.
+- 이 문서 커밋은 검증 기준 커밋 `b8ffb9bc41fa35ac5d394e467e2bd1382cb223c2` 이후다. 기준 커밋의 코드를 다시 실측한 결과가 아니다.
 
 ## 1. 한 명령 자동 검증
 
@@ -36,13 +38,22 @@ npm run m2:mac-browser-verify
 
 통과하면 마지막에 `M2-2 Mac 통합 검증 통과`가 나온다. 실패하면 `FAIL` 항목을 그대로 기록한다.
 
-실제 기관 주소 `https://edu.cbe.go.kr/` 를 열거나 로그인하지 않는다. 완성형 UI와 Electron IPC 연결은 이 명령 범위가 아니다.
+실제 기관 주소 `https://edu.cbe.go.kr/` 를 열거나 로그인하지 않는다. 완성형 UI와 Electron IPC 연결은 이 명령 범위가 아니며, M2-3에서 다룬다.
 
-## 2. 아직 확인하지 않은 항목
+## 2. 결과 기록
 
-| 항목 | 상태 |
+아래 MacBook 항목은 사용자가 보고한 사실이다. 에이전트가 MacBook에서 다시 실행한 결과가 아니다.
+
+| 항목 | 결과 |
 | --- | --- |
-| MacBook에서 `npm run m2:mac-browser-verify` 실측 | **NOT TESTED** |
-| 충북교육연수포털 접속 | **BLOCKED** |
-| 실제 계정 로그인 | **BLOCKED** |
-| Electron IPC와 화면 연결 | **NOT TESTED** |
+| 기준 커밋 | `b8ffb9bc41fa35ac5d394e467e2bd1382cb223c2` |
+| CI | 통과 |
+| 전체 자동 테스트 | 449개 통과 |
+| MacBook 모의 브라우저 테스트 | 21/21 통과 |
+| M2-1 회귀 검증 | 통과 |
+| M1 API Key, 예산, 결과 및 이력 | 보존 확인 |
+| 실제 기관 접속 | 수행하지 않음. BLOCKED |
+| Electron IPC와 화면 연결 | NOT TESTED. 아직 M2-3 |
+| 병합 | 사용자가 승인함 |
+
+Linux Cloud VM 결과는 [11-M2-2-모의검증.md](./11-M2-2-모의검증.md)에 적는다. 실제 기관 단계는 [12-M2-2-남은-BLOCKED.md](./12-M2-2-남은-BLOCKED.md)에 남긴다.
