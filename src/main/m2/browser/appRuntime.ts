@@ -1,0 +1,428 @@
+import { join } from 'node:path';
+import type { BrowserAppStatus, BrowserInstitutionChoice, BrowserLookupView } from '../../../shared/m2BrowserIpc';
+import type { BrowserLookupRecord, TrainingCourse } from '../../../shared/m2Types';
+import { MockInstitution } from '../../../mock-institution/server';
+import type { EducationService } from '../service';
+import { accountLink, mockPasswordFor } from './accountLinks';
+import { mockPortalAProfile, mockPortalBProfile } from './profiles';
+import { M2BrowserRuntime } from './runtime';
+import { BrowserLookupError, type InstitutionBrowserProfile } from './types';
+
+export interface M2AppBrowserOptions {
+  headless: boolean;
+  allowMockPasswordEntry: boolean;
+}
+
+interface ActiveBrowser {
+  institutionId: string;
+  sessionId: string;
+  userId: string;
+  lastFailure: string | null;
+  lastCheckedAt: string | null;
+}
+
+/**
+ * Electron Main의 앱·브라우저 연결.
+ * 모의 기관은 루프백만 열고, 업무 권한은 인증 세션으로 검사한다.
+ */
+export class M2AppBrowserRuntime {
+  private portalA: MockInstitution | null = null;
+  private portalB: MockInstitution | null = null;
+  private browser: M2BrowserRuntime | null = null;
+  private readonly active = new Map<number, ActiveBrowser>();
+  private starting: Promise<void> | null = null;
+
+  constructor(
+    private readonly service: EducationService,
+    private readonly userData: string,
+    private readonly options: M2AppBrowserOptions,
+  ) {}
+
+  mockLoginEnabled(): boolean {
+    return this.options.allowMockPasswordEntry;
+  }
+
+  async institutions(sessionId: string, webContentsId: number): Promise<BrowserInstitutionChoice[]> {
+    const session = this.requireLearner(sessionId, webContentsId);
+    const dataInstitutions = [
+      { institutionId: 'inst-danjae-mock', name: '충청북도단재교육연수원(모의)' },
+      { institutionId: 'inst-other-mock', name: '가상 제2연수원(모의)' },
+    ];
+    return dataInstitutions.map((row) => ({
+      ...row,
+      accountLinked: Boolean(accountLink(row.institutionId, session.userId)),
+      liveAccessEnabled: false as const,
+    }));
+  }
+
+  async launch(sessionId: string, webContentsId: number, institutionId: string): Promise<BrowserAppStatus> {
+    const session = this.requireLearner(sessionId, webContentsId);
+    const link = accountLink(institutionId, session.userId);
+    if (!link) {
+      const failure = '앱 사용자와 연수기관 계정이 연결되어 있지 않습니다';
+      await this.recordFailure(sessionId, webContentsId, institutionId, 'login', failure, null);
+      throw new Error(failure);
+    }
+    await this.ensureBrowser();
+    const profile = this.profileFor(link.variant);
+    await this.browser!.openSession(profile, session.userId, link.institutionAccountId);
+    this.active.set(webContentsId, {
+      institutionId,
+      sessionId,
+      userId: session.userId,
+      lastFailure: null,
+      lastCheckedAt: null,
+    });
+    return this.status(sessionId, webContentsId);
+  }
+
+  async status(sessionId: string, webContentsId: number): Promise<BrowserAppStatus> {
+    this.requireLearner(sessionId, webContentsId);
+    const current = this.active.get(webContentsId);
+    if (!current || current.sessionId !== sessionId) {
+      return emptyStatus();
+    }
+    const link = accountLink(current.institutionId, current.userId);
+    const profile = link ? this.safeProfile(link.variant) : null;
+    const view = profile ? this.browser?.getSession(profile.institutionId, current.userId)?.view() : undefined;
+    return {
+      institutionId: current.institutionId,
+      institutionName: current.institutionId === 'inst-danjae-mock' ? '충청북도단재교육연수원(모의)' : '가상 제2연수원(모의)',
+      loginState: view?.loginState ?? 'none',
+      identityConfirmed: view?.identityConfirmed ?? false,
+      control: view?.control ?? 'none',
+      checkedAt: current.lastCheckedAt,
+      source: current.lastCheckedAt ? 'mock' : null,
+      failureReason: current.lastFailure,
+    };
+  }
+
+  async beginLogin(sessionId: string, webContentsId: number): Promise<BrowserAppStatus> {
+    const handle = await this.requireHandle(sessionId, webContentsId);
+    await handle.session.beginUserLogin();
+    handle.active.lastFailure = null;
+    return this.status(sessionId, webContentsId);
+  }
+
+  async confirmLogin(sessionId: string, webContentsId: number): Promise<BrowserAppStatus> {
+    const handle = await this.requireHandle(sessionId, webContentsId);
+    try {
+      const state = await handle.session.confirmUserLogin();
+      const at = new Date().toISOString();
+      handle.active.lastCheckedAt = at;
+      if (state !== 'logged_in' || !handle.session.identityLink().confirmed) {
+        const failure = state === 'expired' ? '로그인이 만료되었습니다' : '로그인 상태를 화면 근거로 확인하지 못했습니다';
+        handle.active.lastFailure = failure;
+        await this.recordFailure(sessionId, webContentsId, handle.active.institutionId, 'login', failure, null);
+        throw new Error(failure);
+      }
+      handle.active.lastFailure = null;
+      await this.service.appendBrowserLookup(sessionId, webContentsId, {
+        institutionId: handle.active.institutionId,
+        kind: 'login',
+        status: 'success',
+        source: 'mock',
+        checkedAt: at,
+        failureReason: null,
+        query: null,
+        courses: [],
+        myRoom: [],
+      });
+      return this.status(sessionId, webContentsId);
+    } catch (e) {
+      const failure = messageOf(e);
+      handle.active.lastFailure = failure;
+      handle.active.lastCheckedAt = new Date().toISOString();
+      if (!(e instanceof Error && e.message === failure && failure.includes('화면 근거'))) {
+        await this.recordFailure(sessionId, webContentsId, handle.active.institutionId, 'login', failure, null).catch(() => undefined);
+      }
+      throw new Error(failure);
+    }
+  }
+
+  async mockLogin(sessionId: string, webContentsId: number): Promise<BrowserAppStatus> {
+    if (!this.options.allowMockPasswordEntry) throw new Error('자동 비밀번호 입력은 모의 시험에서만 허용됩니다');
+    const handle = await this.requireHandle(sessionId, webContentsId);
+    const link = accountLink(handle.active.institutionId, handle.active.userId);
+    if (!link) throw new Error('연결된 기관 계정이 없습니다');
+    await handle.session.mockOnlyLogin(link.institutionAccountId, mockPasswordFor(link.variant, link.institutionAccountId));
+    return this.confirmLogin(sessionId, webContentsId);
+  }
+
+  async search(sessionId: string, webContentsId: number, query: string): Promise<BrowserLookupView> {
+    const at = new Date().toISOString();
+    let handle: Awaited<ReturnType<M2AppBrowserRuntime['requireReady']>> | null = null;
+    try {
+      handle = await this.requireReady(sessionId, webContentsId);
+      const hits = await handle.session.searchCourses(query);
+      const courses = await this.linkCourses(handle.active.institutionId, hits);
+      const saved = await this.service.appendBrowserLookup(sessionId, webContentsId, {
+        institutionId: handle.active.institutionId,
+        kind: 'search',
+        status: 'success',
+        source: 'mock',
+        checkedAt: at,
+        failureReason: null,
+        query: query.trim() || null,
+        courses,
+        myRoom: [],
+      });
+      handle.active.lastFailure = null;
+      handle.active.lastCheckedAt = at;
+      return this.viewOf(saved, await this.service.listCourses());
+    } catch (e) {
+      const failure = messageOf(e);
+      if (handle) {
+        handle.active.lastFailure = failure;
+        handle.active.lastCheckedAt = at;
+        await this.recordFailure(sessionId, webContentsId, handle.active.institutionId, 'search', failure, query.trim() || null);
+      } else {
+        const active = this.active.get(webContentsId);
+        if (active) {
+          active.lastFailure = failure;
+          active.lastCheckedAt = at;
+          await this.recordFailure(sessionId, webContentsId, active.institutionId, 'search', failure, query.trim() || null).catch(() => undefined);
+        }
+      }
+      throw new Error(failure);
+    }
+  }
+
+  async myRoom(sessionId: string, webContentsId: number): Promise<BrowserLookupView> {
+    const at = new Date().toISOString();
+    let handle: Awaited<ReturnType<M2AppBrowserRuntime['requireReady']>> | null = null;
+    try {
+      handle = await this.requireReady(sessionId, webContentsId);
+      const rows = await handle.session.lookupMyRoom();
+      const myRoom = await this.linkRoom(handle.active.institutionId, rows);
+      const saved = await this.service.appendBrowserLookup(sessionId, webContentsId, {
+        institutionId: handle.active.institutionId,
+        kind: 'my_room',
+        status: 'success',
+        source: 'mock',
+        checkedAt: at,
+        failureReason: null,
+        query: null,
+        courses: [],
+        myRoom,
+      });
+      handle.active.lastFailure = null;
+      handle.active.lastCheckedAt = at;
+      return this.viewOf(saved, await this.service.listCourses());
+    } catch (e) {
+      const failure = messageOf(e);
+      if (handle) {
+        handle.active.lastFailure = failure;
+        handle.active.lastCheckedAt = at;
+        await this.recordFailure(sessionId, webContentsId, handle.active.institutionId, 'my_room', failure, null);
+      } else {
+        const active = this.active.get(webContentsId);
+        if (active) {
+          active.lastFailure = failure;
+          active.lastCheckedAt = at;
+          await this.recordFailure(sessionId, webContentsId, active.institutionId, 'my_room', failure, null).catch(() => undefined);
+        }
+      }
+      throw new Error(failure);
+    }
+  }
+
+  async pause(sessionId: string, webContentsId: number): Promise<BrowserAppStatus> {
+    const handle = await this.requireHandle(sessionId, webContentsId);
+    await handle.session.pause();
+    return this.status(sessionId, webContentsId);
+  }
+
+  async resume(sessionId: string, webContentsId: number): Promise<BrowserAppStatus> {
+    const handle = await this.requireHandle(sessionId, webContentsId);
+    handle.session.resume();
+    return this.status(sessionId, webContentsId);
+  }
+
+  async stop(sessionId: string, webContentsId: number): Promise<BrowserAppStatus> {
+    const handle = await this.requireHandle(sessionId, webContentsId);
+    await handle.session.stop();
+    handle.active.lastFailure = '세션이 중지되었습니다';
+    return this.status(sessionId, webContentsId);
+  }
+
+  async takeOver(sessionId: string, webContentsId: number): Promise<BrowserAppStatus> {
+    const handle = await this.requireHandle(sessionId, webContentsId);
+    handle.session.takeOver();
+    return this.status(sessionId, webContentsId);
+  }
+
+  async release(sessionId: string, webContentsId: number): Promise<BrowserAppStatus> {
+    const handle = await this.requireHandle(sessionId, webContentsId);
+    handle.session.releaseToAgent();
+    return this.status(sessionId, webContentsId);
+  }
+
+  async lookups(sessionId: string, webContentsId: number): Promise<BrowserLookupView[]> {
+    this.requireLearner(sessionId, webContentsId);
+    const rows = await this.service.listOwnBrowserLookups(sessionId, webContentsId);
+    const courses = await this.service.listCourses();
+    return rows.map((row) => this.viewOf(row, courses));
+  }
+
+  async closeFor(webContentsId: number): Promise<void> {
+    const current = this.active.get(webContentsId);
+    this.active.delete(webContentsId);
+    if (!current || !this.browser) return;
+    const link = accountLink(current.institutionId, current.userId);
+    if (!link) return;
+    const profile = this.safeProfile(link.variant);
+    const session = profile ? this.browser.getSession(profile.institutionId, current.userId) : undefined;
+    if (session) await session.close().catch(() => undefined);
+  }
+
+  async stopAll(): Promise<void> {
+    this.active.clear();
+    if (this.browser) await this.browser.closeAll().catch(() => undefined);
+    this.browser = null;
+    if (this.portalA) await this.portalA.stop().catch(() => undefined);
+    if (this.portalB) await this.portalB.stop().catch(() => undefined);
+    this.portalA = null;
+    this.portalB = null;
+  }
+
+  private requireLearner(sessionId: string, webContentsId: number) {
+    const session = this.service.requireSession(sessionId, webContentsId);
+    if (session.role !== 'learner') throw new Error('일반 사용자만 기관 브라우저를 사용할 수 있습니다');
+    return session;
+  }
+
+  private async requireHandle(sessionId: string, webContentsId: number) {
+    const session = this.requireLearner(sessionId, webContentsId);
+    const active = this.active.get(webContentsId);
+    if (!active || active.sessionId !== sessionId || active.userId !== session.userId) {
+      throw new Error('브라우저를 먼저 실행하세요');
+    }
+    const link = accountLink(active.institutionId, active.userId);
+    if (!link || !this.browser) throw new Error('브라우저가 실행되어 있지 않습니다');
+    const profile = this.profileFor(link.variant);
+    const browserSession = this.browser.getSession(profile.institutionId, active.userId);
+    if (!browserSession) throw new Error('브라우저가 실행되어 있지 않습니다');
+    return { session: browserSession, active };
+  }
+
+  private async requireReady(sessionId: string, webContentsId: number) {
+    const handle = await this.requireHandle(sessionId, webContentsId);
+    const view = handle.session.view();
+    if (view.control === 'paused') throw new Error('작업이 일시정지되어 있습니다');
+    if (view.control === 'user') throw new Error('사용자가 브라우저 제어권을 가지고 있습니다');
+    if (view.control === 'stopped' || view.control === 'closed') throw new Error('세션이 중지되었습니다');
+    if (view.loginState !== 'logged_in' || !view.identityConfirmed) {
+      throw new Error('로그인 확인 전에는 조회할 수 없습니다');
+    }
+    return handle;
+  }
+
+  private async ensureBrowser(): Promise<void> {
+    if (this.browser) return;
+    if (this.starting) return this.starting;
+    this.starting = this.startBrowser();
+    try {
+      await this.starting;
+    } finally {
+      this.starting = null;
+    }
+  }
+
+  private async startBrowser(): Promise<void> {
+    this.portalA = new MockInstitution({ variant: 'portal-a' });
+    this.portalB = new MockInstitution({ variant: 'portal-b' });
+    await this.portalA.start();
+    await this.portalB.start();
+    const runtime = new M2BrowserRuntime(join(this.userData, 'm2', 'browser'), this.options.headless, {
+      allowMockPasswordEntry: this.options.allowMockPasswordEntry,
+    });
+    runtime.registerMockInstitution(mockPortalAProfile(this.portalA));
+    runtime.registerMockInstitution(mockPortalBProfile(this.portalB));
+    this.browser = runtime;
+  }
+
+  private profileFor(variant: 'portal-a' | 'portal-b'): InstitutionBrowserProfile {
+    const profile = this.safeProfile(variant);
+    if (!profile) throw new Error('모의 기관이 준비되지 않았습니다');
+    return profile;
+  }
+
+  private safeProfile(variant: 'portal-a' | 'portal-b'): InstitutionBrowserProfile | null {
+    if (variant === 'portal-a' && this.portalA) return mockPortalAProfile(this.portalA);
+    if (variant === 'portal-b' && this.portalB) return mockPortalBProfile(this.portalB);
+    return null;
+  }
+
+  private async linkCourses(institutionId: string, hits: Array<{ externalCourseId: string; title: string; educationYear: number; hours: number }>) {
+    const courses = await this.service.listCourses();
+    return hits.map((hit) => ({
+      ...hit,
+      linkedCourseId: courses.find((c) => c.institutionId === institutionId && c.externalCourseId === hit.externalCourseId && c.educationYear === hit.educationYear)?.id ?? null,
+    }));
+  }
+
+  private async linkRoom(institutionId: string, rows: Array<{ externalCourseId: string; title: string; progressPercent: number | null; completed: boolean }>) {
+    const courses = await this.service.listCourses();
+    return rows.map((row) => {
+      const linked = courses.find((c) => c.institutionId === institutionId && c.externalCourseId === row.externalCourseId);
+      return { ...row, linkedCourseId: linked?.id ?? null };
+    });
+  }
+
+  private async recordFailure(
+    sessionId: string,
+    webContentsId: number,
+    institutionId: string,
+    kind: BrowserLookupRecord['kind'],
+    failureReason: string,
+    query: string | null,
+  ): Promise<void> {
+    await this.service.appendBrowserLookup(sessionId, webContentsId, {
+      institutionId,
+      kind,
+      status: 'failed',
+      source: 'mock',
+      checkedAt: new Date().toISOString(),
+      failureReason,
+      query,
+      courses: [],
+      myRoom: [],
+    });
+  }
+
+  private viewOf(row: BrowserLookupRecord, courses: TrainingCourse[]): BrowserLookupView {
+    const titleOf = (id: string | null) => courses.find((c) => c.id === id)?.title ?? null;
+    return {
+      id: row.id,
+      institutionId: row.institutionId,
+      kind: row.kind,
+      status: row.status,
+      source: row.source,
+      checkedAt: row.checkedAt,
+      failureReason: row.failureReason,
+      query: row.query,
+      courses: row.courses.map((c) => ({ ...c, linkedCourseTitle: titleOf(c.linkedCourseId) })),
+      myRoom: row.myRoom.map((c) => ({ ...c, linkedCourseTitle: titleOf(c.linkedCourseId) })),
+    };
+  }
+}
+
+function emptyStatus(): BrowserAppStatus {
+  return {
+    institutionId: null,
+    institutionName: null,
+    loginState: 'none',
+    identityConfirmed: false,
+    control: 'none',
+    checkedAt: null,
+    source: null,
+    failureReason: null,
+  };
+}
+
+function messageOf(error: unknown): string {
+  if (error instanceof BrowserLookupError) return error.message;
+  if (error instanceof Error) return error.message;
+  return '조회에 실패했습니다';
+}

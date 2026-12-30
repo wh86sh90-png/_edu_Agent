@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import { IPC, type RunKind } from '../shared/ipc';
 import { API_IPC, type ApiRunKind, type ApiVendorId } from '../shared/apiIpc';
 import { AGENT_IPC } from '../shared/agentIpc';
+import { M2_BROWSER_IPC } from '../shared/m2BrowserIpc';
 import { M2_IPC } from '../shared/m2Ipc';
 
 /** renderer 에는 고정된 최소 API 만 노출한다. 임의 채널 호출, 토큰 접근 수단은 없다. */
@@ -65,4 +66,21 @@ contextBridge.exposeInMainWorld('m2Lab', {
   requestLearningSupport: (sessionId: string) => ipcRenderer.invoke(M2_IPC.requestLearningSupport, sessionId),
   orgSummary: (sessionId: string, educationYear: number) => ipcRenderer.invoke(M2_IPC.orgSummary, sessionId, educationYear),
   setMockState: (sessionId: string, input: unknown) => ipcRenderer.invoke(M2_IPC.setMockState, sessionId, input),
+});
+
+contextBridge.exposeInMainWorld('m2Browser', {
+  institutions: (sessionId: string) => ipcRenderer.invoke(M2_BROWSER_IPC.institutions, sessionId),
+  launch: (sessionId: string, institutionId: string) => ipcRenderer.invoke(M2_BROWSER_IPC.launch, sessionId, institutionId),
+  status: (sessionId: string) => ipcRenderer.invoke(M2_BROWSER_IPC.status, sessionId),
+  beginLogin: (sessionId: string) => ipcRenderer.invoke(M2_BROWSER_IPC.beginLogin, sessionId),
+  confirmLogin: (sessionId: string) => ipcRenderer.invoke(M2_BROWSER_IPC.confirmLogin, sessionId),
+  mockLogin: (sessionId: string) => ipcRenderer.invoke(M2_BROWSER_IPC.mockLogin, sessionId),
+  search: (sessionId: string, query: string) => ipcRenderer.invoke(M2_BROWSER_IPC.search, sessionId, query),
+  myRoom: (sessionId: string) => ipcRenderer.invoke(M2_BROWSER_IPC.myRoom, sessionId),
+  pause: (sessionId: string) => ipcRenderer.invoke(M2_BROWSER_IPC.pause, sessionId),
+  resume: (sessionId: string) => ipcRenderer.invoke(M2_BROWSER_IPC.resume, sessionId),
+  stop: (sessionId: string) => ipcRenderer.invoke(M2_BROWSER_IPC.stop, sessionId),
+  takeOver: (sessionId: string) => ipcRenderer.invoke(M2_BROWSER_IPC.takeOver, sessionId),
+  release: (sessionId: string) => ipcRenderer.invoke(M2_BROWSER_IPC.release, sessionId),
+  lookups: (sessionId: string) => ipcRenderer.invoke(M2_BROWSER_IPC.lookups, sessionId),
 });

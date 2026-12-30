@@ -14,6 +14,7 @@ import type {
   OrganizationUnit,
   UserAccount,
 } from '../shared/m2Types';
+import type { BrowserAppStatus, BrowserInstitutionChoice, BrowserLookupView } from '../shared/m2BrowserIpc';
 import type { IpcOutcome as AgentOutcome } from '../shared/ipc';
 
 export interface LabApi {
@@ -54,7 +55,7 @@ export interface AgentLabApi {
 }
 
 export interface M2LabApi {
-  env(): Promise<IpcOutcome<{ liveAllowed: boolean; budget: { requests: number; maxRequests: number; costUsd: number; maxCostUsd: number; readable: boolean } }>>;
+  env(): Promise<IpcOutcome<{ liveAllowed: boolean; browserMockLogin: boolean; budget: { requests: number; maxRequests: number; costUsd: number; maxCostUsd: number; readable: boolean } }>>;
   login(loginId: string, password: string): Promise<IpcOutcome<SessionView>>;
   logout(): Promise<IpcOutcome<void>>;
   session(): Promise<IpcOutcome<SessionView | null>>;
@@ -83,11 +84,29 @@ export interface M2LabApi {
   setMockState(sessionId: string, input: unknown): Promise<IpcOutcome<void>>;
 }
 
+export interface M2BrowserApi {
+  institutions(sessionId: string): Promise<IpcOutcome<BrowserInstitutionChoice[]>>;
+  launch(sessionId: string, institutionId: string): Promise<IpcOutcome<BrowserAppStatus>>;
+  status(sessionId: string): Promise<IpcOutcome<BrowserAppStatus>>;
+  beginLogin(sessionId: string): Promise<IpcOutcome<BrowserAppStatus>>;
+  confirmLogin(sessionId: string): Promise<IpcOutcome<BrowserAppStatus>>;
+  mockLogin(sessionId: string): Promise<IpcOutcome<BrowserAppStatus>>;
+  search(sessionId: string, query: string): Promise<IpcOutcome<BrowserLookupView>>;
+  myRoom(sessionId: string): Promise<IpcOutcome<BrowserLookupView>>;
+  pause(sessionId: string): Promise<IpcOutcome<BrowserAppStatus>>;
+  resume(sessionId: string): Promise<IpcOutcome<BrowserAppStatus>>;
+  stop(sessionId: string): Promise<IpcOutcome<BrowserAppStatus>>;
+  takeOver(sessionId: string): Promise<IpcOutcome<BrowserAppStatus>>;
+  release(sessionId: string): Promise<IpcOutcome<BrowserAppStatus>>;
+  lookups(sessionId: string): Promise<IpcOutcome<BrowserLookupView[]>>;
+}
+
 declare global {
   interface Window {
     lab: LabApi;
     apiLab: ApiLabApi;
     agentLab: AgentLabApi;
     m2Lab: M2LabApi;
+    m2Browser: M2BrowserApi;
   }
 }

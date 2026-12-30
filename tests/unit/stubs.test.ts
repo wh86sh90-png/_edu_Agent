@@ -87,7 +87,7 @@ describe('금지 방식 정적 검사 (src/)', () => {
     expect(hits).toEqual([]);
   });
 
-  const ENV_ALLOWLIST = new Set(['AI_LAB_ALLOW_LIVE', 'AI_LAB_ALLOW_API', 'AI_LAB_MODEL', 'ELECTRON_RENDERER_URL', 'AI_LAB_M1_RUN_LIMIT', 'AI_LAB_M1_MOCK_CONTROL']);
+  const ENV_ALLOWLIST = new Set(['AI_LAB_ALLOW_LIVE', 'AI_LAB_ALLOW_API', 'AI_LAB_MODEL', 'ELECTRON_RENDERER_URL', 'AI_LAB_M1_RUN_LIMIT', 'AI_LAB_M1_MOCK_CONTROL', 'AI_LAB_M2_BROWSER_HEADLESS', 'AI_LAB_M2_MOCK_BROWSER_LOGIN']);
   it('process.env 는 허용 목록의 이름만 읽는다(키를 환경변수에서 읽지 않음)', () => {
     const hits: string[] = [];
     for (const f of files) {

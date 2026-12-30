@@ -108,6 +108,26 @@ export function seedEducation(now = new Date('2026-03-02T00:00:00+09:00')): Educ
         source: 'mock',
         checkedAt: at,
       },
+      {
+        id: 'course-portal-a-p201-2026',
+        institutionId: 'inst-danjae-mock',
+        externalCourseId: 'P-201',
+        educationYear: 2026,
+        title: '개인정보 보호 연수',
+        hours: 2,
+        source: 'mock',
+        checkedAt: at,
+      },
+      {
+        id: 'course-portal-b-q301-2026',
+        institutionId: 'inst-other-mock',
+        externalCourseId: 'Q-301',
+        educationYear: 2026,
+        title: '정보보안 공통과정',
+        hours: 3,
+        source: 'mock',
+        checkedAt: at,
+      },
     ],
     topics: [
       {
@@ -187,5 +207,6 @@ export function seedEducation(now = new Date('2026-03-02T00:00:00+09:00')): Educ
       { userId: 'user-learner-2', enabled: false, updatedAt: at },
     ],
     audit: [],
+    browserLookups: [],
   };
 }

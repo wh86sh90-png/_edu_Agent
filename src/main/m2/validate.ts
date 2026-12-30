@@ -6,6 +6,7 @@ import {
   type CertificateStatus,
   type CompletionStatus,
   type CourseResult,
+  type BrowserLookupRecord,
   type EducationSnapshot,
   type InfoSource,
   type PersonalTrainingRecord,
@@ -158,6 +159,7 @@ function migrateSchema2(raw: Record<string, unknown>): Record<string, unknown> {
       // 합산은 확장 지점이다. 마이그레이션과 기본값은 단일 인정 과정을 유지한다.
       hoursAggregation: DEFAULT_HOURS_AGGREGATION,
     },
+    browserLookups: Array.isArray(raw.browserLookups) ? raw.browserLookups : [],
   };
 }
 
@@ -317,7 +319,83 @@ export function validateSnapshot(input: unknown): EducationSnapshot {
     resultKeys.add(key);
   }
 
-  return raw as unknown as EducationSnapshot;
+  const browserLookups = checkBrowserLookups(raw.browserLookups, userIds, institutionIds, courseIds);
+  return { ...(raw as unknown as EducationSnapshot), browserLookups };
+}
+
+function checkBrowserLookups(
+  value: unknown,
+  userIds: Set<string>,
+  institutionIds: Set<string>,
+  courseIds: Set<string>,
+): BrowserLookupRecord[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new Error('저장 데이터 검증 실패: 브라우저 조회');
+  const ids = new Set<string>();
+  return value.map((item) => {
+    if (!isObj(item)) throw new Error('저장 데이터 검증 실패: 브라우저 조회');
+    const id = text(item.id, '브라우저 조회 ID');
+    if (ids.has(id)) throw new Error('저장 데이터 검증 실패: 브라우저 조회 ID 중복');
+    ids.add(id);
+    const userId = text(item.userId, '브라우저 조회 사용자');
+    const institutionId = text(item.institutionId, '브라우저 조회 기관');
+    if (!userIds.has(userId) || !institutionIds.has(institutionId)) throw new Error('저장 데이터 검증 실패: 브라우저 조회 참조');
+    const kind = oneOf(item.kind, ['login', 'search', 'my_room'] as const, '브라우저 조회 종류');
+    const status = oneOf(item.status, ['success', 'failed'] as const, '브라우저 조회 상태');
+    if (item.source !== 'mock') throw new Error('저장 데이터 검증 실패: 브라우저 조회 출처');
+    const checkedAt = text(item.checkedAt, '브라우저 조회 시각');
+    const failureReason = item.failureReason === null || item.failureReason === undefined ? null : text(item.failureReason, '브라우저 조회 실패 사유');
+    if (status === 'failed' && !failureReason) throw new Error('저장 데이터 검증 실패: 실패한 조회 사유');
+    if (status === 'success' && failureReason) throw new Error('저장 데이터 검증 실패: 성공 조회 실패 사유');
+    const query = item.query === null || item.query === undefined ? null : text(item.query, '브라우저 조회어');
+    const courses = checkLookupCourses(item.courses, courseIds, status);
+    const myRoom = checkLookupRoom(item.myRoom, courseIds, status);
+    if (status === 'failed' && (courses.length > 0 || myRoom.length > 0)) {
+      throw new Error('저장 데이터 검증 실패: 실패 조회를 정상 결과로 저장할 수 없습니다.');
+    }
+    return { id, userId, institutionId, kind, status, source: 'mock', checkedAt, failureReason, query, courses, myRoom };
+  });
+}
+
+function checkLookupCourses(value: unknown, courseIds: Set<string>, status: 'success' | 'failed'): BrowserLookupRecord['courses'] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new Error('저장 데이터 검증 실패: 브라우저 검색 결과');
+  if (status === 'failed') return [];
+  return value.map((item) => {
+    if (!isObj(item)) throw new Error('저장 데이터 검증 실패: 브라우저 검색 결과');
+    const linked = item.linkedCourseId === null || item.linkedCourseId === undefined ? null : text(item.linkedCourseId, '연결 과정');
+    if (linked && !courseIds.has(linked)) throw new Error('저장 데이터 검증 실패: 연결 과정 참조');
+    return {
+      externalCourseId: text(item.externalCourseId, '검색 과정 ID'),
+      title: text(item.title, '검색 과정명'),
+      educationYear: yearOf(item.educationYear, '검색 교육연도'),
+      hours: typeof item.hours === 'number' && item.hours > 0 ? item.hours : (() => { throw new Error('저장 데이터 검증 실패: 검색 교육시간'); })(),
+      linkedCourseId: linked,
+    };
+  });
+}
+
+function checkLookupRoom(value: unknown, courseIds: Set<string>, status: 'success' | 'failed'): BrowserLookupRecord['myRoom'] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new Error('저장 데이터 검증 실패: 브라우저 학습방 결과');
+  if (status === 'failed') return [];
+  return value.map((item) => {
+    if (!isObj(item)) throw new Error('저장 데이터 검증 실패: 브라우저 학습방 결과');
+    const linked = item.linkedCourseId === null || item.linkedCourseId === undefined ? null : text(item.linkedCourseId, '연결 과정');
+    if (linked && !courseIds.has(linked)) throw new Error('저장 데이터 검증 실패: 연결 과정 참조');
+    const progress = item.progressPercent;
+    if (progress !== null && (typeof progress !== 'number' || progress < 0 || progress > 100)) {
+      throw new Error('저장 데이터 검증 실패: 학습방 진도');
+    }
+    if (typeof item.completed !== 'boolean') throw new Error('저장 데이터 검증 실패: 학습방 이수');
+    return {
+      externalCourseId: text(item.externalCourseId, '학습방 과정 ID'),
+      title: text(item.title, '학습방 과정명'),
+      progressPercent: progress === null ? null : progress,
+      completed: item.completed,
+      linkedCourseId: linked,
+    };
+  });
 }
 
 export function emptyCertificate(): CertificateRecord {

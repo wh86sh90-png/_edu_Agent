@@ -7,12 +7,12 @@ export const electronPath = require('electron');
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export function launchElectron(userDataDir, port) {
+export function launchElectron(userDataDir, port, extraEnv = {}) {
   const args = ['.', `--user-data-dir=${userDataDir}`, `--remote-debugging-port=${port}`];
   if (process.platform !== 'darwin') args.splice(1, 0, '--no-sandbox');
   return spawn(electronPath, args, {
     stdio: 'ignore',
-    env: { ...process.env, AI_LAB_ALLOW_LIVE: '', AI_LAB_ALLOW_API: '', AI_LAB_ALLOW_M1: '', AI_LAB_ALLOW_M1_LIVE: '' },
+    env: { ...process.env, AI_LAB_ALLOW_LIVE: '', AI_LAB_ALLOW_API: '', AI_LAB_ALLOW_M1: '', AI_LAB_ALLOW_M1_LIVE: '', ...extraEnv },
   });
 }
 

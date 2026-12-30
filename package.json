@@ -23,7 +23,9 @@
     "m2:ui-check": "node scripts/m2-ui-check.mjs",
     "m2:mac-verify": "node scripts/m2-mac-verify.mjs",
     "m2:browser-verify": "node scripts/m2-browser-verify.mjs",
-    "m2:mac-browser-verify": "node scripts/m2-mac-browser-verify.mjs"
+    "m2:mac-browser-verify": "node scripts/m2-mac-browser-verify.mjs",
+    "m2:app-browser-check": "node scripts/m2-app-browser-check.mjs",
+    "m2:mac-app-verify": "node scripts/m2-mac-app-verify.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",
