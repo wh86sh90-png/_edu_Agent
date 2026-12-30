@@ -21,6 +21,8 @@ import { SafeLogger } from './security/logger';
 import { SecureStore } from './security/secureStore';
 import { registerAgentIpc } from './agent/agentIpc';
 import { AgentRuntime } from './agent/runtime';
+import { registerM2AgentIpc } from './m2/agent/ipc';
+import { M2EducationAgentRuntime } from './m2/agent/runtime';
 import { registerM2BrowserIpc } from './m2/browser/appIpc';
 import { M2AppBrowserRuntime } from './m2/browser/appRuntime';
 import { registerM2Ipc } from './m2/ipc';
@@ -138,8 +140,13 @@ async function main(): Promise<void> {
     headless: process.env.AI_LAB_M2_BROWSER_HEADLESS === '1',
     allowMockPasswordEntry: process.env.AI_LAB_M2_MOCK_BROWSER_LOGIN === '1',
   });
-  registerM2Ipc(m2Runtime, (e) => e.sender === win.webContents, (id) => m2Browser.closeFor(id));
+  const m2Agent = new M2EducationAgentRuntime(m2Runtime.service, m2Browser);
+  registerM2Ipc(m2Runtime, (e) => e.sender === win.webContents, async (id) => {
+    m2Agent.clear(id);
+    await m2Browser.closeFor(id);
+  });
   registerM2BrowserIpc(m2Browser, (e) => e.sender === win.webContents);
+  registerM2AgentIpc(m2Agent, (e) => e.sender === win.webContents);
   app.on('before-quit', () => {
     void m2Browser.stopAll();
   });

@@ -1,10 +1,10 @@
 # M2-4 남은 BLOCKED
 
 - 작성: 2026-12-30 (KST)
-- 전제: M2-3은 완료했다. M2-4는 설계만 작성했다. 실제 기관 접속, 유료 API 호출, 실제 수강 신청은 별도 승인 전까지 보류한다.
-- M2-3 MacBook 검증 기준 커밋: `7957216ee723ceeaf423ae62dd8ff68d222aaf5c` (사용자 보고)
-- PR #23 merge commit: `583f4cc576d4acc0ae5113b44e23ce10447aa263`
-- main CI: 통과. https://github.com/wh86sh90-png/_edu_Agent/actions/runs/52758715933
+- 갱신: 2026-12-31 (KST). M2-4 모의 구현과 Linux 검증을 반영했다. 실제 기관 접속, 유료 API 호출, 실제 수강 신청은 별도 승인 전까지 보류한다.
+- 설계 PR #24 merge commit: `bf38a741dc683a6eb49651b2fa4d48ccf8ad27df`
+- 설계 병합 후 main CI: 통과. https://github.com/wh86sh90-png/_edu_Agent/actions/runs/52836858637
+- MacBook M2-4 실측: **NOT TESTED**
 
 | 단계 | 상태 | 이유 |
 | --- | --- | --- |
@@ -19,9 +19,9 @@
 | 이수증 OCR | **NOT TESTED** | M4 범위 |
 | 실제 OpenAI 호출 | **BLOCKED** | M2 실행 게이트 잠금. 상한 120회·$0.20은 설계에만 유지 |
 | 기관 문의 발송 | **BLOCKED** | 초안만 저장. 발송하지 않음 |
-| M2-4 구현 | **NOT TESTED** | 이번 PR은 설계만 포함 |
-| M2-4 모의 검증 | **NOT TESTED** | 구현 후 수행 |
-| MacBook M2-4 실측 | **NOT TESTED** | 구현과 명령 준비 후 |
+| M2-4 구현 | 모의 범위 구현 | 실제 기관·유료 API·실제 신청은 포함하지 않음 |
+| M2-4 모의 검증 | Linux PASS | [22-M2-4-모의검증.md](./22-M2-4-모의검증.md). MacBook 실측이 아님 |
+| MacBook M2-4 실측 | **NOT TESTED** | [23-M2-4-macOS-검증절차.md](./23-M2-4-macOS-검증절차.md). 사용자 보고 전 |
 
 실제 기관 단계로 넘어가려면 기관 허용 범위 확인, 사용자 승인, 개인정보 전송 범위 확인이 필요하다. 그 전에는 실제 자동화를 성공으로 기록하지 않는다.
 

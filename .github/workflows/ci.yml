@@ -35,3 +35,5 @@ jobs:
         run: xvfb-run -a npm run m2:browser-verify
       - name: M2-3 앱·브라우저 연결 검증(실제 기관·유료 API 없음)
         run: xvfb-run -a npm run m2:mac-app-verify -- --skip-build
+      - name: M2-4 자연어 필수교육 연결 검증(실제 기관·유료 API 없음)
+        run: xvfb-run -a npm run m2:mac-agent-verify -- --skip-build

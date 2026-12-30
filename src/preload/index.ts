@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import { IPC, type RunKind } from '../shared/ipc';
 import { API_IPC, type ApiRunKind, type ApiVendorId } from '../shared/apiIpc';
 import { AGENT_IPC } from '../shared/agentIpc';
+import { M2_AGENT_IPC } from '../shared/m2AgentIpc';
 import { M2_BROWSER_IPC } from '../shared/m2BrowserIpc';
 import { M2_IPC } from '../shared/m2Ipc';
 
@@ -83,4 +84,14 @@ contextBridge.exposeInMainWorld('m2Browser', {
   takeOver: (sessionId: string) => ipcRenderer.invoke(M2_BROWSER_IPC.takeOver, sessionId),
   release: (sessionId: string) => ipcRenderer.invoke(M2_BROWSER_IPC.release, sessionId),
   lookups: (sessionId: string) => ipcRenderer.invoke(M2_BROWSER_IPC.lookups, sessionId),
+});
+
+contextBridge.exposeInMainWorld('m2Agent', {
+  ask: (sessionId: string, request: string) => ipcRenderer.invoke(M2_AGENT_IPC.ask, sessionId, request),
+  status: (sessionId: string) => ipcRenderer.invoke(M2_AGENT_IPC.status, sessionId),
+  pause: (sessionId: string) => ipcRenderer.invoke(M2_AGENT_IPC.pause, sessionId),
+  resume: (sessionId: string) => ipcRenderer.invoke(M2_AGENT_IPC.resume, sessionId),
+  stop: (sessionId: string) => ipcRenderer.invoke(M2_AGENT_IPC.stop, sessionId),
+  takeOver: (sessionId: string) => ipcRenderer.invoke(M2_AGENT_IPC.takeOver, sessionId),
+  release: (sessionId: string) => ipcRenderer.invoke(M2_AGENT_IPC.release, sessionId),
 });
