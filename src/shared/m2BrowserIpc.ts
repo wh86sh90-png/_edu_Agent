@@ -57,6 +57,7 @@ export interface BrowserLookupView {
     title: string;
     progressPercent: number | null;
     completed: boolean;
+    educationYear: number | null;
     linkedCourseId: string | null;
     linkedCourseTitle: string | null;
   }>;

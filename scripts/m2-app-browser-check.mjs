@@ -110,6 +110,44 @@ try {
   text = await waitBrowser('중지');
   check('중지', text.includes('중지'));
 
+  const previousLookups = await browserText();
+  check('이전 사용자 조회 기록 표시', previousLookups.includes('개인정보 보호 연수') && previousLookups.includes('미확인'));
+  await ui.logout();
+  await ui.waitFor('M2 로그인');
+  text = await waitBrowser('로그인한 뒤');
+  check('로그아웃 뒤 이전 조회 없음', !text.includes('개인정보 보호 연수') && !text.includes('미확인') && !text.includes('조회 기록'));
+
+  await ui.login('learner2', 'mock-learner-pass');
+  await ui.waitFor('M2-3 연수기관 브라우저');
+  text = await waitBrowser('브라우저 실행', 50);
+  const nextTable = await session.evaluate('document.querySelector(".m2-browser-panel table")?.innerText ?? ""');
+  check('다음 사용자 화면에 이전 과정·진도·조회 없음', text.includes('조회 기록') && !nextTable.includes('개인정보 보호 연수') && !nextTable.includes('미확인') && !nextTable.includes('55%') && !text.includes('개인정보 보호 연수 →'));
+
+  await clickBrowser('브라우저 실행');
+  text = await waitBrowser('에이전트 제어', 50);
+  check('다음 사용자 브라우저 실행', text.includes('충청북도단재교육연수원') && text.includes('에이전트 제어'));
+  await clickBrowser('모의 시험 로그인');
+  text = await waitBrowser('로그인됨', 50);
+  check('다음 사용자 로그인 확인', text.includes('로그인됨') && text.includes('계정 연결 확인'));
+  await clickBrowser('학습방·진도 조회');
+  text = await waitBrowser('산업안전 연수', 50);
+  check('다음 사용자 학습방', text.includes('산업안전 연수') && text.includes('55%') && !text.includes('개인정보 보호 연수'));
+
+  await session.evaluate(`(() => {
+    const el = document.querySelector('[aria-label="연수기관 선택"]');
+    el.value = 'inst-other-mock';
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  await clickBrowser('브라우저 실행');
+  text = await waitBrowser('가상 제2연수원', 50);
+  check('기관 전환', text.includes('가상 제2연수원') && text.includes('로그인 필요'));
+  await clickBrowser('과정 검색');
+  text = await waitBrowser('로그인 확인 전');
+  check('기관 전환 뒤 재로그인 필요', text.includes('실패') && text.includes('로그인 확인 전'));
+
+  await ui.logout();
+  await ui.login('learner1', 'mock-learner-pass');
+  await ui.waitFor('M2-3 연수기관 브라우저');
   await session.evaluate(`(() => {
     const el = document.querySelector('[aria-label="연수기관 선택"]');
     el.value = 'inst-other-mock';

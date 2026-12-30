@@ -388,11 +388,15 @@ function checkLookupRoom(value: unknown, courseIds: Set<string>, status: 'succes
       throw new Error('저장 데이터 검증 실패: 학습방 진도');
     }
     if (typeof item.completed !== 'boolean') throw new Error('저장 데이터 검증 실패: 학습방 이수');
+    const educationYear = item.educationYear === undefined || item.educationYear === null
+      ? null
+      : yearOf(item.educationYear, '학습방 교육연도');
     return {
       externalCourseId: text(item.externalCourseId, '학습방 과정 ID'),
       title: text(item.title, '학습방 과정명'),
       progressPercent: progress === null ? null : progress,
       completed: item.completed,
+      educationYear,
       linkedCourseId: linked,
     };
   });

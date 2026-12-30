@@ -212,6 +212,8 @@ export interface BrowserLookupRoomHit {
   title: string;
   progressPercent: number | null;
   completed: boolean;
+  /** 없으면 연도 미확인. 기존 조회 기록과도 호환한다. */
+  educationYear?: number | null;
   linkedCourseId: string | null;
 }
 

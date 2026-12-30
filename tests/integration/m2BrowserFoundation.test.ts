@@ -76,7 +76,7 @@ describe('M2-2 브라우저 연동 기반', () => {
       courses: [{ title: '개인정보 보호 연수', externalCourseId: 'P-201', educationYear: 2026, hours: 2 }],
     });
     const room = await lookupMyRoomTool(session);
-    expect(room.data).toEqual([{ externalCourseId: 'P-201', title: '개인정보 보호 연수', progressPercent: null, completed: false }]);
+    expect(room.data).toEqual([{ externalCourseId: 'P-201', title: '개인정보 보호 연수', progressPercent: null, completed: false, educationYear: 2026 }]);
     expect(room.model?.screen).toBe('my_room');
     expect(JSON.stringify(room.model)).not.toMatch(/가상학습자|010-0000|learner-a@example|tok_/);
     await expect(session.navigate('/courses/P-201/enroll')).rejects.toThrow();

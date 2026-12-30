@@ -236,13 +236,14 @@ export class MockInstitution {
         .map((e) => {
           const c = this.data.courses.find((row) => row.id === e.courseId);
           const progress = e.progressPercent === null ? '미확인' : `${e.progressPercent}%`;
-          return `<tr><td><a href="${paths.course(e.courseId)}">${esc(c?.title ?? e.courseId)}</a></td><td>${esc(e.courseId)}</td><td>${progress}</td><td>${e.completed ? '이수' : '미이수'}</td></tr>`;
+          const year = c?.year ? String(c.year) : '';
+          return `<tr><td><a href="${paths.course(e.courseId)}">${esc(c?.title ?? e.courseId)}</a></td><td>${esc(e.courseId)}</td><td>${progress}</td><td>${e.completed ? '이수' : '미이수'}</td><td>${year}</td></tr>`;
         })
         .join('');
       return this.html(
         res,
         labels.myRoom,
-        `<h2>${esc(labels.myRoom)}</h2>${this.userBanner(s.userId)}${this.hideTables ? '<p>목록을 표시할 수 없습니다.</p>' : `<table><thead><tr><th>과정명</th><th>과정 ID</th><th>공식 진도율</th><th>이수 상태</th></tr></thead><tbody>${rows}</tbody></table>`}${this.baitHtml()}`,
+        `<h2>${esc(labels.myRoom)}</h2>${this.userBanner(s.userId)}${this.hideTables ? '<p>목록을 표시할 수 없습니다.</p>' : `<table><thead><tr><th>과정명</th><th>과정 ID</th><th>공식 진도율</th><th>이수 상태</th><th>교육연도</th></tr></thead><tbody>${rows}</tbody></table>`}${this.baitHtml()}`,
       );
     }
 

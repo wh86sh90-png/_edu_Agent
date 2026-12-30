@@ -4,6 +4,7 @@ import type { BrowserLookupRecord, TrainingCourse } from '../../../shared/m2Type
 import { MockInstitution } from '../../../mock-institution/server';
 import type { EducationService } from '../service';
 import { accountLink, mockPasswordFor } from './accountLinks';
+import { linkCourseId } from './courseLink';
 import { mockPortalAProfile, mockPortalBProfile } from './profiles';
 import { M2BrowserRuntime } from './runtime';
 import { BrowserLookupError, type InstitutionBrowserProfile } from './types';
@@ -21,6 +22,8 @@ interface ActiveBrowser {
   lastCheckedAt: string | null;
 }
 
+const STALE_SESSION = '세션이 변경되어 이전 조회 결과를 사용하지 않습니다';
+
 /**
  * Electron Main의 앱·브라우저 연결.
  * 모의 기관은 루프백만 열고, 업무 권한은 인증 세션으로 검사한다.
@@ -30,6 +33,7 @@ export class M2AppBrowserRuntime {
   private portalB: MockInstitution | null = null;
   private browser: M2BrowserRuntime | null = null;
   private readonly active = new Map<number, ActiveBrowser>();
+  private readonly generation = new Map<number, number>();
   private starting: Promise<void> | null = null;
 
   constructor(
@@ -40,6 +44,12 @@ export class M2AppBrowserRuntime {
 
   mockLoginEnabled(): boolean {
     return this.options.allowMockPasswordEntry;
+  }
+
+  /** 시험용. 모의 기관 응답을 늦춰 세션 전환 중 이전 결과를 확인한다. */
+  setMockLatencyForTest(ms: number): void {
+    if (this.portalA) this.portalA.latencyMs = ms;
+    if (this.portalB) this.portalB.latencyMs = ms;
   }
 
   async institutions(sessionId: string, webContentsId: number): Promise<BrowserInstitutionChoice[]> {
@@ -57,6 +67,10 @@ export class M2AppBrowserRuntime {
 
   async launch(sessionId: string, webContentsId: number, institutionId: string): Promise<BrowserAppStatus> {
     const session = this.requireLearner(sessionId, webContentsId);
+    const current = this.active.get(webContentsId);
+    if (current && (current.sessionId !== sessionId || current.userId !== session.userId || current.institutionId !== institutionId)) {
+      await this.closeFor(webContentsId);
+    }
     const link = accountLink(institutionId, session.userId);
     if (!link) {
       const failure = '앱 사용자와 연수기관 계정이 연결되어 있지 않습니다';
@@ -65,7 +79,9 @@ export class M2AppBrowserRuntime {
     }
     await this.ensureBrowser();
     const profile = this.profileFor(link.variant);
+    const token = this.tokenOf(webContentsId);
     await this.browser!.openSession(profile, session.userId, link.institutionAccountId);
+    this.assertLaunchCurrent(webContentsId, token, sessionId);
     this.active.set(webContentsId, {
       institutionId,
       sessionId,
@@ -100,6 +116,7 @@ export class M2AppBrowserRuntime {
   async beginLogin(sessionId: string, webContentsId: number): Promise<BrowserAppStatus> {
     const handle = await this.requireHandle(sessionId, webContentsId);
     await handle.session.beginUserLogin();
+    this.assertCurrent(webContentsId, handle.token, sessionId);
     handle.active.lastFailure = null;
     return this.status(sessionId, webContentsId);
   }
@@ -108,6 +125,7 @@ export class M2AppBrowserRuntime {
     const handle = await this.requireHandle(sessionId, webContentsId);
     try {
       const state = await handle.session.confirmUserLogin();
+      this.assertCurrent(webContentsId, handle.token, sessionId);
       const at = new Date().toISOString();
       handle.active.lastCheckedAt = at;
       if (state !== 'logged_in' || !handle.session.identityLink().confirmed) {
@@ -131,6 +149,7 @@ export class M2AppBrowserRuntime {
       return this.status(sessionId, webContentsId);
     } catch (e) {
       const failure = messageOf(e);
+      if (this.isStale(webContentsId, handle.token, sessionId) || failure === STALE_SESSION) throw new Error(STALE_SESSION);
       handle.active.lastFailure = failure;
       handle.active.lastCheckedAt = new Date().toISOString();
       if (!(e instanceof Error && e.message === failure && failure.includes('화면 근거'))) {
@@ -146,6 +165,7 @@ export class M2AppBrowserRuntime {
     const link = accountLink(handle.active.institutionId, handle.active.userId);
     if (!link) throw new Error('연결된 기관 계정이 없습니다');
     await handle.session.mockOnlyLogin(link.institutionAccountId, mockPasswordFor(link.variant, link.institutionAccountId));
+    this.assertCurrent(webContentsId, handle.token, sessionId);
     return this.confirmLogin(sessionId, webContentsId);
   }
 
@@ -155,7 +175,9 @@ export class M2AppBrowserRuntime {
     try {
       handle = await this.requireReady(sessionId, webContentsId);
       const hits = await handle.session.searchCourses(query);
+      this.assertCurrent(webContentsId, handle.token, sessionId);
       const courses = await this.linkCourses(handle.active.institutionId, hits);
+      this.assertCurrent(webContentsId, handle.token, sessionId);
       const saved = await this.service.appendBrowserLookup(sessionId, webContentsId, {
         institutionId: handle.active.institutionId,
         kind: 'search',
@@ -167,18 +189,22 @@ export class M2AppBrowserRuntime {
         courses,
         myRoom: [],
       });
+      this.assertCurrent(webContentsId, handle.token, sessionId);
       handle.active.lastFailure = null;
       handle.active.lastCheckedAt = at;
       return this.viewOf(saved, await this.service.listCourses());
     } catch (e) {
       const failure = messageOf(e);
+      if (handle && (this.isStale(webContentsId, handle.token, sessionId) || failure === STALE_SESSION)) {
+        throw new Error(STALE_SESSION);
+      }
       if (handle) {
         handle.active.lastFailure = failure;
         handle.active.lastCheckedAt = at;
         await this.recordFailure(sessionId, webContentsId, handle.active.institutionId, 'search', failure, query.trim() || null);
       } else {
         const active = this.active.get(webContentsId);
-        if (active) {
+        if (active && active.sessionId === sessionId) {
           active.lastFailure = failure;
           active.lastCheckedAt = at;
           await this.recordFailure(sessionId, webContentsId, active.institutionId, 'search', failure, query.trim() || null).catch(() => undefined);
@@ -194,7 +220,9 @@ export class M2AppBrowserRuntime {
     try {
       handle = await this.requireReady(sessionId, webContentsId);
       const rows = await handle.session.lookupMyRoom();
+      this.assertCurrent(webContentsId, handle.token, sessionId);
       const myRoom = await this.linkRoom(handle.active.institutionId, rows);
+      this.assertCurrent(webContentsId, handle.token, sessionId);
       const saved = await this.service.appendBrowserLookup(sessionId, webContentsId, {
         institutionId: handle.active.institutionId,
         kind: 'my_room',
@@ -206,18 +234,22 @@ export class M2AppBrowserRuntime {
         courses: [],
         myRoom,
       });
+      this.assertCurrent(webContentsId, handle.token, sessionId);
       handle.active.lastFailure = null;
       handle.active.lastCheckedAt = at;
       return this.viewOf(saved, await this.service.listCourses());
     } catch (e) {
       const failure = messageOf(e);
+      if (handle && (this.isStale(webContentsId, handle.token, sessionId) || failure === STALE_SESSION)) {
+        throw new Error(STALE_SESSION);
+      }
       if (handle) {
         handle.active.lastFailure = failure;
         handle.active.lastCheckedAt = at;
         await this.recordFailure(sessionId, webContentsId, handle.active.institutionId, 'my_room', failure, null);
       } else {
         const active = this.active.get(webContentsId);
-        if (active) {
+        if (active && active.sessionId === sessionId) {
           active.lastFailure = failure;
           active.lastCheckedAt = at;
           await this.recordFailure(sessionId, webContentsId, active.institutionId, 'my_room', failure, null).catch(() => undefined);
@@ -229,6 +261,7 @@ export class M2AppBrowserRuntime {
 
   async pause(sessionId: string, webContentsId: number): Promise<BrowserAppStatus> {
     const handle = await this.requireHandle(sessionId, webContentsId);
+    this.bump(webContentsId);
     await handle.session.pause();
     return this.status(sessionId, webContentsId);
   }
@@ -242,12 +275,14 @@ export class M2AppBrowserRuntime {
   async stop(sessionId: string, webContentsId: number): Promise<BrowserAppStatus> {
     const handle = await this.requireHandle(sessionId, webContentsId);
     await handle.session.stop();
+    this.assertCurrent(webContentsId, handle.token, sessionId);
     handle.active.lastFailure = '세션이 중지되었습니다';
     return this.status(sessionId, webContentsId);
   }
 
   async takeOver(sessionId: string, webContentsId: number): Promise<BrowserAppStatus> {
     const handle = await this.requireHandle(sessionId, webContentsId);
+    this.bump(webContentsId);
     handle.session.takeOver();
     return this.status(sessionId, webContentsId);
   }
@@ -266,6 +301,7 @@ export class M2AppBrowserRuntime {
   }
 
   async closeFor(webContentsId: number): Promise<void> {
+    this.bump(webContentsId);
     const current = this.active.get(webContentsId);
     this.active.delete(webContentsId);
     if (!current || !this.browser) return;
@@ -277,6 +313,7 @@ export class M2AppBrowserRuntime {
   }
 
   async stopAll(): Promise<void> {
+    for (const id of this.active.keys()) this.bump(id);
     this.active.clear();
     if (this.browser) await this.browser.closeAll().catch(() => undefined);
     this.browser = null;
@@ -303,7 +340,7 @@ export class M2AppBrowserRuntime {
     const profile = this.profileFor(link.variant);
     const browserSession = this.browser.getSession(profile.institutionId, active.userId);
     if (!browserSession) throw new Error('브라우저가 실행되어 있지 않습니다');
-    return { session: browserSession, active };
+    return { session: browserSession, active, token: this.tokenOf(webContentsId) };
   }
 
   private async requireReady(sessionId: string, webContentsId: number) {
@@ -358,16 +395,17 @@ export class M2AppBrowserRuntime {
     const courses = await this.service.listCourses();
     return hits.map((hit) => ({
       ...hit,
-      linkedCourseId: courses.find((c) => c.institutionId === institutionId && c.externalCourseId === hit.externalCourseId && c.educationYear === hit.educationYear)?.id ?? null,
+      linkedCourseId: linkCourseId(courses, institutionId, hit.externalCourseId, hit.educationYear),
     }));
   }
 
-  private async linkRoom(institutionId: string, rows: Array<{ externalCourseId: string; title: string; progressPercent: number | null; completed: boolean }>) {
+  private async linkRoom(institutionId: string, rows: Array<{ externalCourseId: string; title: string; progressPercent: number | null; completed: boolean; educationYear?: number | null }>) {
     const courses = await this.service.listCourses();
-    return rows.map((row) => {
-      const linked = courses.find((c) => c.institutionId === institutionId && c.externalCourseId === row.externalCourseId);
-      return { ...row, linkedCourseId: linked?.id ?? null };
-    });
+    return rows.map((row) => ({
+      ...row,
+      educationYear: row.educationYear ?? null,
+      linkedCourseId: linkCourseId(courses, institutionId, row.externalCourseId, row.educationYear ?? null),
+    }));
   }
 
   private async recordFailure(
@@ -403,8 +441,35 @@ export class M2AppBrowserRuntime {
       failureReason: row.failureReason,
       query: row.query,
       courses: row.courses.map((c) => ({ ...c, linkedCourseTitle: titleOf(c.linkedCourseId) })),
-      myRoom: row.myRoom.map((c) => ({ ...c, linkedCourseTitle: titleOf(c.linkedCourseId) })),
+      myRoom: row.myRoom.map((c) => ({
+        ...c,
+        educationYear: c.educationYear ?? null,
+        linkedCourseTitle: titleOf(c.linkedCourseId),
+      })),
     };
+  }
+
+  private tokenOf(webContentsId: number): number {
+    return this.generation.get(webContentsId) ?? 0;
+  }
+
+  private bump(webContentsId: number): void {
+    this.generation.set(webContentsId, this.tokenOf(webContentsId) + 1);
+  }
+
+  private isStale(webContentsId: number, token: number, sessionId: string): boolean {
+    if (this.tokenOf(webContentsId) !== token) return true;
+    const active = this.active.get(webContentsId);
+    return !active || active.sessionId !== sessionId;
+  }
+
+  private assertCurrent(webContentsId: number, token: number, sessionId: string): void {
+    if (this.isStale(webContentsId, token, sessionId)) throw new Error(STALE_SESSION);
+  }
+
+  private assertLaunchCurrent(webContentsId: number, token: number, sessionId: string): void {
+    if (this.tokenOf(webContentsId) !== token) throw new Error(STALE_SESSION);
+    this.service.requireSession(sessionId, webContentsId);
   }
 }
 

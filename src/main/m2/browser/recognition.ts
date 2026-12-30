@@ -63,11 +63,13 @@ export function parseMyRoomTables(tables: Array<Array<Array<{ text: string; href
       if (!id) continue;
       const progressText = row[2]?.text ?? '';
       const progressPercent = progressText === '미확인' ? null : Number.parseInt(progressText.replace('%', ''), 10);
+      const year = Number.parseInt(row[4]?.text ?? '', 10);
       rows.push({
         externalCourseId: id,
         title: row[0]?.text ?? '',
         progressPercent: progressPercent === null || Number.isFinite(progressPercent) ? progressPercent : null,
         completed: (row[3]?.text ?? '') === '이수',
+        educationYear: Number.isInteger(year) && year >= 2000 && year <= 2100 ? year : null,
       });
     }
   }

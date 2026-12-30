@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type JSX } from 'react';
+import { useCallback, useEffect, useRef, useState, type JSX } from 'react';
 import type { BrowserAppStatus, BrowserInstitutionChoice, BrowserLookupView } from '../shared/m2BrowserIpc';
 import type { SessionView } from '../shared/m2Types';
 
@@ -39,12 +39,20 @@ export function M2BrowserPanel(): JSX.Element {
   const [lookups, setLookups] = useState<BrowserLookupView[]>([]);
   const [query, setQuery] = useState('개인정보');
   const [message, setMessage] = useState('');
+  const sessionIdRef = useRef<string | null>(null);
 
   const refresh = useCallback(async () => {
     const env = await window.m2Lab.env();
     setMockLogin(Boolean(env.ok && env.value.browserMockLogin));
     const current = await window.m2Lab.session();
     const s = current.ok ? current.value : null;
+    const nextSessionId = s?.sessionId ?? null;
+    if (sessionIdRef.current !== nextSessionId) {
+      sessionIdRef.current = nextSessionId;
+      setStatus(null);
+      setLookups([]);
+      setMessage('');
+    }
     setSession(s);
     if (!s || s.role !== 'learner') {
       setInstitutions([]);

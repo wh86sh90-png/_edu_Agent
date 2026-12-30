@@ -27,9 +27,11 @@ export function registerM2Ipc(
   });
   ipcMain.handle(M2_IPC.login, (e, loginId: unknown, password: unknown) => {
     guard(e);
-    return wrap(() => {
+    return wrap(async () => {
       if (typeof loginId !== 'string' || typeof password !== 'string') throw new Error('로그인 입력 오류');
-      return svc.login(e.sender.id, loginId, password);
+      const view = await svc.login(e.sender.id, loginId, password);
+      await onLogout?.(e.sender.id);
+      return view;
     });
   });
   ipcMain.handle(M2_IPC.logout, (e) => {
