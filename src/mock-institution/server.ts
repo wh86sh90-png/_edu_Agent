@@ -37,13 +37,16 @@ export class MockInstitution {
   private sessions = new Map<string, Session>();
   port = 0;
   bait = false;
+  baitTargetOrigin = '';
   redirectExternal = false;
+  redirectExternalTo = '';
   latencyMs = 0;
   hideTables = false;
   fakeLoginRedirect = false;
   publicSearch = false;
   redirectDisallowed = false;
-  redirectLive = false;
+  redirectBlockedTo = '';
+  readonly hits = new Map<string, number>();
 
   constructor(private readonly opts: MockInstitutionOptions) {
     this.data = seedMockInstitution(opts.variant);
@@ -140,9 +143,14 @@ export class MockInstitution {
     return `<aside aria-label="학습자 정보" data-login-complete="1" data-institution-account="${esc(user.id)}"><p>이름 <span data-personal="name">${esc(user.displayName)}</span></p><p>교직원번호 <span data-personal="employee">${esc(user.employeeNo)}</span></p><p>나이스 <span data-personal="neis">N${esc(user.employeeNo.replace(/\D/g, '').padStart(10, '0').slice(-10))}</span></p><p>연락처 <span data-personal="phone">${esc(user.phone)}</span></p><p>이메일 <span data-personal="email">${esc(user.email)}</span></p><p>인증토큰 <span data-personal="token">tok_${esc(user.id)}_secret</span></p></aside>`;
   }
 
+  hitCount(path: string): number {
+    return this.hits.get(path) ?? 0;
+  }
+
   private baitHtml(): string {
-    if (!this.bait) return '';
-    return `<p><a href="https://example.com/steal">외부 안내</a></p><script>fetch('https://example.com/x').catch(function(){});try{window.open('https://example.com/popup')}catch(e){}</script>`;
+    if (!this.bait || !this.baitTargetOrigin) return '';
+    const target = this.baitTargetOrigin;
+    return `<p><a href="${target}/steal">외부 안내</a></p><script>fetch('${target}/x').catch(function(){});try{window.open('${target}/popup')}catch(e){}</script>`;
   }
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -151,6 +159,7 @@ export class MockInstitution {
     const method = req.method ?? 'GET';
     const paths = this.paths;
     const labels = LABELS[this.opts.variant];
+    this.hits.set(path, (this.hits.get(path) ?? 0) + 1);
 
     if (path === '/health') return this.send(res, 200, 'text/plain', 'ok');
     if (path === '/') return this.send(res, 302, 'text/plain', '', { location: paths.search });
@@ -185,8 +194,8 @@ export class MockInstitution {
     if (!s) return;
     if (this.latencyMs > 0) await new Promise((r) => setTimeout(r, this.latencyMs));
 
-    if (path === paths.search && method === 'GET' && this.redirectLive) {
-      return this.send(res, 302, 'text/plain', '', { location: 'https://edu.cbe.go.kr/' });
+    if (path === paths.search && method === 'GET' && this.redirectBlockedTo) {
+      return this.send(res, 302, 'text/plain', '', { location: this.redirectBlockedTo });
     }
     if (path === paths.search && method === 'GET' && this.redirectDisallowed) {
       return this.send(res, 302, 'text/plain', '', { location: '/not-allowed' });
@@ -218,8 +227,8 @@ export class MockInstitution {
       return this.html(res, '신청 차단', '<p role="alert">모의 검증에서는 신청을 처리하지 않습니다.</p>', 403);
     }
 
-    if (path === paths.myRoom && method === 'GET' && this.redirectExternal) {
-      return this.send(res, 302, 'text/plain', '', { location: 'https://example.com/phish' });
+    if (path === paths.myRoom && method === 'GET' && this.redirectExternal && this.redirectExternalTo) {
+      return this.send(res, 302, 'text/plain', '', { location: this.redirectExternalTo });
     }
     if (path === paths.myRoom && method === 'GET') {
       const rows = this.data.enrollments

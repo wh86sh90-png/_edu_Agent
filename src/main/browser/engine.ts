@@ -58,6 +58,7 @@ export class BrowserEngine {
   private refs = new Map<string, { generation: number; role: string; name: string }>();
   private refSeq = 0;
   private blocked: Array<{ url: string; reason: string }> = [];
+  private redirectBlocked = false;
   private closedByEngine = false;
   /** 승인 계층이 발급한 1회용 상태 변경 허가. 클릭·로그인 직전에 소비한다. */
   private stateGrant: string | null = null;
@@ -99,12 +100,33 @@ export class BrowserEngine {
     this.context.setDefaultTimeout(this.o.actionTimeoutMs);
     this.context.setDefaultNavigationTimeout(this.o.actionTimeoutMs);
     await this.context.route('**/*', async (route) => {
-      const url = route.request().url();
-      const d = this.access().decideRequest(url, route.request().method());
-      if (d.allowed) return route.continue();
-      this.noteBlocked(url, d.reason ?? '차단');
-      return route.abort('blockedbyclient');
+      const request = route.request();
+      const url = request.url();
+      const d = this.access().decideRequest(url, request.method());
+      if (!d.allowed) {
+        this.noteBlocked(url, d.reason ?? '차단');
+        return route.abort('blockedbyclient');
+      }
+      if (!url.startsWith('http:') && !url.startsWith('https:')) return route.continue();
+      try {
+        // 리다이렉트를 따라가기 전에 Location 을 검사한다. 허용되지 않은 대상에는 요청을 보내지 않는다.
+        const response = await route.fetch({ maxRedirects: 0 });
+        const location = response.headers()['location'];
+        if (response.status() >= 300 && response.status() < 400 && location) {
+          const next = new URL(location, url).toString();
+          const nextDecision = this.access().decideRequest(next, 'GET');
+          if (!nextDecision.allowed) {
+            this.noteBlocked(next, nextDecision.reason ?? '리다이렉트 대상 차단');
+            this.redirectBlocked = true;
+            return route.abort('blockedbyclient');
+          }
+        }
+        return route.fulfill({ response });
+      } catch {
+        return route.abort('failed');
+      }
     });
+    this.redirectBlocked = false;
     this.page = await this.context.newPage();
     // 팝업·새 창은 허용하지 않는다.
     this.page.on('popup', (p) => {
@@ -215,6 +237,10 @@ export class BrowserEngine {
       if (res && res.status() >= 500) throw new BrowserEngineError('browser_error', `서버 오류 HTTP ${res.status()}`);
     } catch (e) {
       if (e instanceof BrowserEngineError) throw e;
+      if (this.redirectBlocked) {
+        this.redirectBlocked = false;
+        throw new BrowserEngineError('blocked_navigation', '리다이렉트 대상이 허용 범위 밖입니다');
+      }
       throw this.wrap(e);
     }
     this.refs.clear();
@@ -720,6 +746,10 @@ export class BrowserEngine {
       }
     } catch (e) {
       if (e instanceof BrowserEngineError) throw e;
+      if (this.redirectBlocked) {
+        this.redirectBlocked = false;
+        throw new BrowserEngineError('blocked_navigation', '리다이렉트 대상이 허용 범위 밖입니다');
+      }
       throw this.wrap(e);
     }
     this.refs.clear();

@@ -7,11 +7,14 @@ import { M2BrowserRuntime } from '../../src/main/m2/browser/runtime';
 import { lookupMyRoomTool, searchCoursesTool } from '../../src/main/m2/browser/tools';
 import { isM2LiveAllowed } from '../../src/main/m2/budget';
 import { MockInstitution } from '../../src/mock-institution/server';
+import { BlockedTargetServer } from '../../src/mock-institution/blockedTarget';
 import type { InstitutionBrowserProfile } from '../../src/main/m2/browser/types';
 
 let dir: string;
 let portalA: MockInstitution;
 let portalB: MockInstitution;
+let blockedExternal: BlockedTargetServer;
+let blockedLiveLike: BlockedTargetServer;
 let runtime: M2BrowserRuntime;
 
 function registerBoth(target: M2BrowserRuntime): { a: InstitutionBrowserProfile; b: InstitutionBrowserProfile } {
@@ -30,8 +33,14 @@ beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'm2b-'));
   portalA = new MockInstitution({ variant: 'portal-a' });
   portalB = new MockInstitution({ variant: 'portal-b' });
+  blockedExternal = new BlockedTargetServer();
+  blockedLiveLike = new BlockedTargetServer();
   await portalA.start();
   await portalB.start();
+  await blockedExternal.start();
+  await blockedLiveLike.start();
+  portalA.baitTargetOrigin = blockedExternal.origin;
+  portalA.redirectExternalTo = `${blockedExternal.origin}/phish`;
   runtime = new M2BrowserRuntime(dir, true, { allowMockPasswordEntry: true });
   registerBoth(runtime);
 });
@@ -40,6 +49,8 @@ afterEach(async () => {
   await runtime.closeAll().catch(() => undefined);
   await portalA.stop();
   await portalB.stop();
+  await blockedExternal.stop();
+  await blockedLiveLike.stop();
   await rm(dir, { recursive: true, force: true });
 });
 
@@ -142,9 +153,9 @@ describe('M2-2 브라우저 연동 기반', () => {
     const empty = new M2BrowserRuntime(dir, true);
     const profile = mockPortalAProfile(portalA);
     await expect(empty.openSession(profile, 'learner-a')).rejects.toThrow(/등록되지 않은/);
-    expect(() => empty.registerMockInstitution({ ...profile, allowedOrigin: 'https://edu.cbe.go.kr/' })).toThrow(/루프백|실제 기관/);
+    expect(() => empty.registerMockInstitution({ ...profile, allowedOrigin: blockedLiveLike.origin.replace('127.0.0.1', '127.0.0.2') })).toThrow(/루프백|실제 기관/);
     empty.registerMockInstitution(profile);
-    await expect(empty.openSession({ ...profile, allowedOrigin: 'http://example.com' }, 'learner-a')).rejects.toThrow(/루프백|등록된 모의 기관/);
+    await expect(empty.openSession({ ...profile, allowedOrigin: blockedExternal.origin }, 'learner-a')).rejects.toThrow(/루프백|등록된 모의 기관/);
     await empty.closeAll();
   });
 
@@ -169,35 +180,63 @@ describe('M2-2 브라우저 연동 기반', () => {
   it('허용 목록 밖 요청, 리다이렉트, 팝업, 비허용 메서드를 차단한다', async () => {
     const session = await runtime.openSession(mockPortalAProfile(portalA), 'learner-a');
     await mockLogin(session, 'learner-a', 'mock-portal-pass-a');
+    expect(session.view().url.startsWith(portalA.origin)).toBe(true);
     await session.probeFetch(`${portalA.origin}/not-allowed`, 'GET');
     await session.probeFetch(`${portalA.origin}/search`, 'POST');
     await session.probeFetch(`${portalA.origin}/search`, 'PUT');
-    await expect(session.probeNavigate('https://example.com/x')).rejects.toThrow(/허용|차단/);
-    await expect(session.probeNavigate('https://edu.cbe.go.kr/')).rejects.toThrow(/허용|차단|실제 기관/);
+    await session.probeFetch(`${blockedExternal.origin}/x`, 'GET');
+    await session.probeFetch(`${blockedLiveLike.origin}/`, 'GET');
+    await expect(session.probeNavigate(`${blockedExternal.origin}/x`)).rejects.toThrow(/허용|차단/);
+    await expect(session.probeNavigate(`${blockedLiveLike.origin}/`)).rejects.toThrow(/허용|차단/);
     await new Promise((r) => setTimeout(r, 200));
     const blocked = session.blockedRequests();
     expect(blocked.some((b) => b.url.includes('/not-allowed'))).toBe(true);
-    expect(blocked.some((b) => b.url.includes('example.com'))).toBe(true);
-    expect(blocked.some((b) => b.url.includes('edu.cbe.go.kr') || b.reason.includes('실제 기관'))).toBe(true);
+    expect(blocked.some((b) => b.url.includes(blockedExternal.origin) || b.reason.includes('오리진'))).toBe(true);
+    expect(blocked.some((b) => b.url.includes(blockedLiveLike.origin) || b.reason.includes('오리진'))).toBe(true);
     expect(blocked.some((b) => b.reason.includes('메서드'))).toBe(true);
-    expect(session.view().url.includes('edu.cbe.go.kr')).toBe(false);
-    expect(session.view().url.includes('example.com')).toBe(false);
+    expect(portalA.hitCount('/not-allowed')).toBe(0);
+    expect(blockedExternal.requestCount, blockedExternal.requests.map((r) => `${r.method} ${r.url}`).join(', ')).toBe(0);
+    expect(blockedLiveLike.requestCount, blockedLiveLike.requests.map((r) => `${r.method} ${r.url}`).join(', ')).toBe(0);
 
     portalA.bait = true;
     await session.searchCourses('');
     await new Promise((r) => setTimeout(r, 300));
-    expect(session.blockedRequests().some((b) => b.url.includes('example.com') || b.reason.includes('팝업') || b.reason.includes('새 창'))).toBe(true);
+    expect(session.blockedRequests().some((b) => b.url.includes(blockedExternal.origin) || b.reason.includes('팝업') || b.reason.includes('새 창'))).toBe(true);
+    expect(blockedExternal.requestCount).toBe(0);
 
     portalA.bait = false;
     portalA.redirectExternal = true;
-    await expect(session.navigate('/my-room')).rejects.toThrow(/허용/);
+    await expect(session.navigate('/my-room')).rejects.toThrow(/허용|차단/);
+    expect(blockedExternal.requestCount).toBe(0);
     portalA.redirectExternal = false;
     portalA.redirectDisallowed = true;
-    await expect(session.searchCourses('')).rejects.toThrow(/허용/);
-    portalA.redirectDisallowed = false;
-    portalA.redirectLive = true;
     await expect(session.searchCourses('')).rejects.toThrow(/허용|차단/);
-    expect(session.blockedRequests().some((b) => b.url.includes('edu.cbe.go.kr') || b.reason.includes('실제 기관') || b.reason.includes('리다이렉트'))).toBe(true);
+    expect(portalA.hitCount('/not-allowed')).toBe(0);
+    portalA.redirectDisallowed = false;
+    portalA.redirectBlockedTo = `${blockedLiveLike.origin}/`;
+    await expect(session.searchCourses('')).rejects.toThrow(/허용|차단/);
+    expect(blockedLiveLike.requestCount).toBe(0);
+    portalA.redirectBlockedTo = '';
+  });
+
+  it('제어권 인수·일시정지·계정 불일치 뒤에는 이전 모델 입력을 반환하지 않는다', async () => {
+    const session = await runtime.openSession(mockPortalAProfile(portalA), 'learner-a');
+    await mockLogin(session, 'learner-a', 'mock-portal-pass-a');
+    await session.searchCourses('개인정보');
+    const before = await session.modelScreen();
+    expect(before?.screen).toBe('search');
+    session.takeOver();
+    expect(await session.modelScreen()).toBeNull();
+    session.releaseToAgent();
+    await session.searchCourses('개인정보');
+    expect((await session.modelScreen())?.screen).toBe('search');
+    await session.pause();
+    expect(await session.modelScreen()).toBeNull();
+    session.resume();
+
+    const mismatch = await runtime.openSession(mockPortalAProfile(portalA), 'learner-a2', 'learner-a');
+    await expect(mockLogin(mismatch, 'learner-a2', 'mock-portal-pass-a2')).rejects.toThrow(/일치하지 않습니다/);
+    expect(await mismatch.modelScreen()).toBeNull();
   });
 
   it('화면 인식 실패를 정상 조회나 이수로 보지 않는다', async () => {

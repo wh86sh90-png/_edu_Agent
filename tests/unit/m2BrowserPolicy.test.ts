@@ -19,13 +19,12 @@ describe('M2-2 기관 정책과 인식', () => {
       expect(decideInstitutionRequest(`${a.origin}/search`, pa, 'GET').allowed).toBe(true);
       expect(decideInstitutionRequest(`${b.origin}/catalog`, pb, 'HEAD').allowed).toBe(true);
       expect(decideInstitutionRequest(`${a.origin}/catalog`, pa).allowed).toBe(false);
-      expect(decideInstitutionRequest('https://edu.cbe.go.kr/', pa).allowed).toBe(false);
-      expect(decideInstitutionRequest('https://example.com/', pa).allowed).toBe(false);
-      expect(() => resolveInstitutionNavigation('https://edu.cbe.go.kr/', pa)).toThrow();
-      expect(() => resolveInstitutionNavigation('//example.com/x', pa)).toThrow();
+      expect(decideInstitutionRequest(`${b.origin}/search`, pa).allowed).toBe(false);
+      expect(() => resolveInstitutionNavigation(`${b.origin}/search`, pa)).toThrow();
+      expect(() => resolveInstitutionNavigation('//127.0.0.1/x', pa)).toThrow();
       expect(pa.documentedStartUrl).toBe('https://edu.cbe.go.kr/');
       expect(pa.liveAccessEnabled).toBe(false);
-      expect(pa.allowedOrigin).not.toContain('edu.cbe.go.kr');
+      expect(pa.allowedOrigin).toBe(a.origin);
     } finally {
       await a.stop();
       await b.stop();
@@ -54,7 +53,7 @@ describe('M2-2 기관 정책과 인식', () => {
       const registry = new MockInstitutionRegistry();
       const pa = mockPortalAProfile(a);
       expect(registry.register(pa).allowedOrigin).toBe(a.origin);
-      expect(() => registry.require({ ...pa, allowedOrigin: 'https://edu.cbe.go.kr/' })).toThrow(/루프백|실제 기관/);
+      expect(() => registry.require({ ...pa, allowedOrigin: 'http://127.0.0.2:9' })).toThrow(/루프백|실제 기관|등록된/);
       expect(() => registry.register({ ...pa, institutionId: 'cbe-live', allowedOrigin: a.origin })).toThrow(/모의 기관/);
       const other = new MockInstitutionRegistry();
       expect(() => other.require(pa)).toThrow(/등록되지 않은/);
@@ -105,6 +104,19 @@ describe('M2-2 기관 정책과 인식', () => {
         courses: [{ title: '개인정보 보호 연수', externalCourseId: 'P-201', educationYear: 2026, hours: 2 }],
       });
       expect(JSON.stringify(model)).not.toMatch(/url|text|elements|가상학습자|MOCK-|010-|@example|tok_|N\d{10}|비밀번호/);
+      const quoted = sanitizeForModel({
+        profile: pa,
+        payload: businessModelPayload({
+          institutionId: pa.institutionId,
+          screen: 'search',
+          loginState: 'logged_in',
+          courses: [{ title: '이메일 안내 "특수" 과정', externalCourseId: 'P-201', educationYear: 2026, hours: 2 }],
+        }),
+      });
+      expect(quoted?.courses?.[0]?.title).toContain('특수');
+      expect(quoted?.courses?.[0]?.externalCourseId).toBe('P-201');
+      expect(() => JSON.parse(JSON.stringify(quoted))).not.toThrow();
+      expect(JSON.parse(JSON.stringify(quoted)).courses[0].title).toContain('특수');
       const redacted = redactPersonal('이름 가상학습자A 교직원번호 MOCK-1001 나이스 N0000001001 연락처 010-0000-1001 이메일 learner-a@example.test 인증토큰 tok_learner-a_secret 비밀번호 mock-portal-pass-a', pa);
       expect(redacted).not.toContain('가상학습자A');
       expect(redacted).not.toContain('MOCK-1001');

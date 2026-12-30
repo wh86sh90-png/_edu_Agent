@@ -195,11 +195,24 @@ export class InstitutionSession {
   }
 
   async modelScreen(): Promise<ModelScreenPayload | null> {
-    if (this.control === 'user' || this.paused || this.control === 'paused' || this.control === 'stopped' || this.control === 'closed') return null;
-    this.assertNotHalted();
+    if (this.control !== 'agent' || this.paused || this.halted) return null;
     const engine = this.requireEngine();
+    const epoch = this.epoch;
+    const generation = engine.screenGeneration();
     if (isInstitutionSensitiveUrl(engine.currentUrl(), this.profile) || (await engine.hasPasswordField())) return null;
-    const recognized = await recognizeScreen(engine, this.profile);
+    let recognized: Awaited<ReturnType<typeof recognizeScreen>>;
+    try {
+      recognized = await recognizeScreen(engine, this.profile);
+    } catch {
+      return null;
+    }
+    if (epoch !== this.epoch || generation !== engine.screenGeneration()) return null;
+    if (this.control !== 'agent' || this.paused || this.halted) return null;
+    if (recognized.loginState === 'logged_in') {
+      if (!recognized.institutionAccount || recognized.institutionAccount !== this.institutionAccountId) return null;
+    } else if (this.loginState === 'logged_in') {
+      return null;
+    }
     return sanitizeForModel({
       profile: this.profile,
       payload: businessModelPayload({
