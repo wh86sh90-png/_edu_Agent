@@ -1,7 +1,8 @@
 import { mkdir, readFile, stat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { chromium, type Browser, type BrowserContext, type Download, type Frame, type Locator, type Page, type Request, type Response } from 'playwright-core';
-import { decideRequest, isSensitivePath, isStateChangingClick, loginApprovalFingerprint, resolveNavigation } from './policy';
+import { m1AccessPolicy, type BrowserAccessPolicy } from './accessPolicy';
+import { isStateChangingClick, loginApprovalFingerprint } from './policy';
 import { BrowserEngineError, type DownloadRecord, type EngineState, type PageSnapshot, type SnapshotElement } from './types';
 
 /**
@@ -21,6 +22,8 @@ export interface BrowserEngineOptions {
   executablePath?: string;
   /** 차단된 요청 기록(시험·감사용). URL 은 오리진+경로만 남긴다. */
   onBlocked?: (info: { url: string; reason: string }) => void;
+  /** 기관별 허용 범위. 없으면 M1 모의 LMS 정책을 쓴다. */
+  policy?: BrowserAccessPolicy;
 }
 
 interface AriaNode {
@@ -55,11 +58,16 @@ export class BrowserEngine {
   private refs = new Map<string, { generation: number; role: string; name: string }>();
   private refSeq = 0;
   private blocked: Array<{ url: string; reason: string }> = [];
+  private redirectBlocked = false;
   private closedByEngine = false;
   /** 승인 계층이 발급한 1회용 상태 변경 허가. 클릭·로그인 직전에 소비한다. */
   private stateGrant: string | null = null;
 
   constructor(private readonly o: BrowserEngineOptions) {}
+
+  private access(): BrowserAccessPolicy {
+    return this.o.policy ?? m1AccessPolicy(this.o.allowedOrigin);
+  }
 
   getState(): EngineState {
     return this.state;
@@ -92,12 +100,33 @@ export class BrowserEngine {
     this.context.setDefaultTimeout(this.o.actionTimeoutMs);
     this.context.setDefaultNavigationTimeout(this.o.actionTimeoutMs);
     await this.context.route('**/*', async (route) => {
-      const url = route.request().url();
-      const d = decideRequest(url, this.o.allowedOrigin);
-      if (d.allowed) return route.continue();
-      this.noteBlocked(url, d.reason ?? '차단');
-      return route.abort('blockedbyclient');
+      const request = route.request();
+      const url = request.url();
+      const d = this.access().decideRequest(url, request.method());
+      if (!d.allowed) {
+        this.noteBlocked(url, d.reason ?? '차단');
+        return route.abort('blockedbyclient');
+      }
+      if (!url.startsWith('http:') && !url.startsWith('https:')) return route.continue();
+      try {
+        // 리다이렉트를 따라가기 전에 Location 을 검사한다. 허용되지 않은 대상에는 요청을 보내지 않는다.
+        const response = await route.fetch({ maxRedirects: 0 });
+        const location = response.headers()['location'];
+        if (response.status() >= 300 && response.status() < 400 && location) {
+          const next = new URL(location, url).toString();
+          const nextDecision = this.access().decideRequest(next, 'GET');
+          if (!nextDecision.allowed) {
+            this.noteBlocked(next, nextDecision.reason ?? '리다이렉트 대상 차단');
+            this.redirectBlocked = true;
+            return route.abort('blockedbyclient');
+          }
+        }
+        return route.fulfill({ response });
+      } catch {
+        return route.abort('failed');
+      }
     });
+    this.redirectBlocked = false;
     this.page = await this.context.newPage();
     // 팝업·새 창은 허용하지 않는다.
     this.page.on('popup', (p) => {
@@ -192,14 +221,14 @@ export class BrowserEngine {
     const page = this.requireAgent();
     let target: string;
     try {
-      target = resolveNavigation(path, this.o.allowedOrigin);
+      target = this.access().resolveNavigation(path);
     } catch (e) {
       throw new BrowserEngineError('blocked_navigation', (e as Error).message);
     }
     try {
       const res = await page.goto(target, { waitUntil: 'domcontentloaded' });
       // 리다이렉트로 허용 범위 밖에 도달하면 즉시 되돌린다.
-      const after = decideRequest(page.url(), this.o.allowedOrigin);
+      const after = this.access().decideRequest(page.url());
       if (!after.allowed && page.url() !== 'about:blank') {
         this.noteBlocked(page.url(), '리다이렉트 대상 차단');
         await page.goto('about:blank').catch(() => undefined);
@@ -208,6 +237,10 @@ export class BrowserEngine {
       if (res && res.status() >= 500) throw new BrowserEngineError('browser_error', `서버 오류 HTTP ${res.status()}`);
     } catch (e) {
       if (e instanceof BrowserEngineError) throw e;
+      if (this.redirectBlocked) {
+        this.redirectBlocked = false;
+        throw new BrowserEngineError('blocked_navigation', '리다이렉트 대상이 허용 범위 밖입니다');
+      }
       throw this.wrap(e);
     }
     this.refs.clear();
@@ -371,7 +404,7 @@ export class BrowserEngine {
     try {
       await locator.click();
       await page.waitForLoadState('domcontentloaded').catch(() => undefined);
-      const after = decideRequest(page.url(), this.o.allowedOrigin);
+      const after = this.access().decideRequest(page.url());
       if (!after.allowed && page.url() !== 'about:blank') {
         this.noteBlocked(page.url(), '클릭 후 이동 대상 차단');
         await page.goto('about:blank').catch(() => undefined);
@@ -422,7 +455,7 @@ export class BrowserEngine {
   /** 화면 캡처. 자격증명이 입력되는 화면(로그인)은 캡처하지 않는다. */
   async screenshot(): Promise<Buffer> {
     const page = this.requireAgent();
-    if (isSensitivePath(page.url()) || (await page.locator('input[type=password]').count()) > 0) {
+    if (this.access().isSensitiveUrl(page.url()) || (await page.locator('input[type=password]').count()) > 0) {
       throw new BrowserEngineError('sensitive_screen', '인증정보가 입력되는 화면은 캡처하지 않습니다');
     }
     try {
@@ -495,7 +528,7 @@ export class BrowserEngine {
       throw new BrowserEngineError('download_failed', this.wrap(e).code === 'timeout' ? '다운로드가 시작되지 않았습니다' : '다운로드 실패');
     }
     const url = dl.url();
-    if (!decideRequest(url, this.o.allowedOrigin).allowed) {
+    if (!this.access().decideRequest(url).allowed) {
       await dl.cancel().catch(() => undefined);
       throw new BrowserEngineError('download_failed', '허용되지 않은 위치의 다운로드를 차단했습니다');
     }
@@ -628,7 +661,7 @@ export class BrowserEngine {
       await page.waitForLoadState('domcontentloaded', { timeout });
 
       const current = new URL(page.url());
-      const allowed = decideRequest(page.url(), this.o.allowedOrigin);
+      const allowed = this.access().decideRequest(page.url());
       if (!allowed.allowed || current.origin !== new URL(this.o.allowedOrigin).origin) {
         return { ok: false, reason: 'navigation', message: '로그인 후 페이지 전환 오류: 허용되지 않은 화면으로 이동했습니다' };
       }
@@ -686,5 +719,147 @@ export class BrowserEngine {
     await this.navigate('/my');
     const u = new URL(this.currentUrl());
     return u.origin === new URL(this.o.allowedOrigin).origin && u.pathname === '/my';
+  }
+
+  private requireUser(): Page {
+    if (!this.page || this.state === 'closed') throw new BrowserEngineError('not_running', '브라우저가 실행되어 있지 않습니다');
+    if (this.state !== 'user') throw new BrowserEngineError('invalid_argument', '사용자 제어권에서만 직접 조작할 수 있습니다');
+    return this.page;
+  }
+
+  /** 사용자가 제어권을 가진 동안의 이동. 에이전트 도구는 이 경로를 쓰지 않는다. */
+  async userNavigate(path: unknown): Promise<void> {
+    const page = this.requireUser();
+    let target: string;
+    try {
+      target = this.access().resolveNavigation(path);
+    } catch (e) {
+      throw new BrowserEngineError('blocked_navigation', (e as Error).message);
+    }
+    try {
+      await page.goto(target, { waitUntil: 'domcontentloaded' });
+      const after = this.access().decideRequest(page.url());
+      if (!after.allowed && page.url() !== 'about:blank') {
+        this.noteBlocked(page.url(), '사용자 이동 대상 차단');
+        await page.goto('about:blank').catch(() => undefined);
+        throw new BrowserEngineError('blocked_navigation', '이동 대상이 허용 범위 밖입니다');
+      }
+    } catch (e) {
+      if (e instanceof BrowserEngineError) throw e;
+      if (this.redirectBlocked) {
+        this.redirectBlocked = false;
+        throw new BrowserEngineError('blocked_navigation', '리다이렉트 대상이 허용 범위 밖입니다');
+      }
+      throw this.wrap(e);
+    }
+    this.refs.clear();
+    this.generation += 1;
+  }
+
+  /** 사용자가 로그인 화면에서 직접 입력한다. 값은 호출자에게 돌려주지 않는다. */
+  async userFill(selector: string, value: string): Promise<void> {
+    const page = this.requireUser();
+    if (typeof selector !== 'string' || selector.length === 0 || selector.length > 120) {
+      throw new BrowserEngineError('invalid_argument', '입력 대상이 올바르지 않습니다');
+    }
+    if (typeof value !== 'string' || value.length > 80) throw new BrowserEngineError('invalid_argument', '입력 값이 올바르지 않습니다');
+    try {
+      await page.locator(selector).fill(value);
+    } catch (e) {
+      throw this.wrap(e);
+    }
+  }
+
+  async userClick(selector: string): Promise<void> {
+    const page = this.requireUser();
+    if (typeof selector !== 'string' || selector.length === 0 || selector.length > 120) {
+      throw new BrowserEngineError('invalid_argument', '클릭 대상이 올바르지 않습니다');
+    }
+    try {
+      await page.locator(selector).click();
+      await page.waitForLoadState('domcontentloaded').catch(() => undefined);
+      const after = this.access().decideRequest(page.url());
+      if (!after.allowed && page.url() !== 'about:blank') {
+        this.noteBlocked(page.url(), '사용자 클릭 후 이동 대상 차단');
+        await page.goto('about:blank').catch(() => undefined);
+        throw new BrowserEngineError('blocked_navigation', '이동 대상이 허용 범위 밖입니다');
+      }
+    } catch (e) {
+      if (e instanceof BrowserEngineError) throw e;
+      throw this.wrap(e);
+    }
+    this.refs.clear();
+    this.generation += 1;
+  }
+
+  async hasPasswordField(): Promise<boolean> {
+    const page = this.page;
+    if (!page || this.state === 'closed') return false;
+    return (await page.locator('input[type=password]').count()) > 0;
+  }
+
+  async countSelector(selector: string): Promise<number> {
+    const page = this.page;
+    if (!page || this.state === 'closed') return 0;
+    return page.locator(selector).count();
+  }
+
+  async readAttribute(selector: string, name: string): Promise<string | null> {
+    const page = this.requireAgent();
+    const loc = page.locator(selector).first();
+    if ((await loc.count()) === 0) return null;
+    return loc.getAttribute(name);
+  }
+
+  screenGeneration(): number {
+    return this.generation;
+  }
+
+  /** 시험용: 현재 페이지에서 요청을 보내 정책이 메서드·오리진을 막는지 확인한다. */
+  async probeFetch(url: string, method: string): Promise<void> {
+    const page = this.requireAgent();
+    await page.evaluate(
+      async ({ target, verb }) => {
+        try {
+          await fetch(target, { method: verb, mode: 'cors' });
+        } catch {
+          /* 정책 차단 또는 네트워크 실패 */
+        }
+      },
+      { target: url, verb: method },
+    );
+  }
+
+  /** 시험용: 절대 URL 이동을 시도해 허용 범위 밖이면 차단한다. */
+  async probeNavigate(url: string): Promise<void> {
+    const page = this.requireAgent();
+    const d = this.access().decideRequest(url, 'GET');
+    if (!d.allowed) {
+      this.noteBlocked(url, d.reason ?? '차단');
+      throw new BrowserEngineError('blocked_navigation', d.reason ?? '허용되지 않은 경로');
+    }
+    await page.goto(url, { waitUntil: 'domcontentloaded' }).catch(() => undefined);
+    const after = this.access().decideRequest(page.url(), 'GET');
+    if (!after.allowed && page.url() !== 'about:blank') {
+      this.noteBlocked(page.url(), '이동 대상 차단');
+      await page.goto('about:blank').catch(() => undefined);
+      throw new BrowserEngineError('blocked_navigation', '이동 대상이 허용 범위 밖입니다');
+    }
+  }
+
+  /** 화면에 보이는 표를 DOM 기준으로 읽는다. 모델 응답은 사용하지 않는다. */
+  async readVisibleTables(): Promise<Array<Array<Array<{ text: string; href: string | null }>>>> {
+    const page = this.requireAgent();
+    return page.locator('table').evaluateAll((tables) =>
+      tables.map((table) => {
+        const rows = Array.from((table as unknown as { querySelectorAll(sel: string): ArrayLike<{ querySelectorAll(sel: string): ArrayLike<{ textContent: string | null; querySelector(sel: string): { getAttribute(n: string): string | null } | null }> }> }).querySelectorAll('tbody tr'));
+        return rows.map((tr) =>
+          Array.from(tr.querySelectorAll('td')).map((cell) => ({
+            text: (cell.textContent ?? '').trim(),
+            href: cell.querySelector('a')?.getAttribute('href') ?? null,
+          })),
+        );
+      }),
+    );
   }
 }

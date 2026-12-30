@@ -5,7 +5,7 @@ export const M2_BUDGET_LIMITS = { maxRequests: 120, maxCatalogRequests: 0, maxCo
 export const M2_BUDGET_FILE = 'api-budget.m2-openai.json';
 export const M1_BUDGET_FILE = 'api-budget.m1-openai.json';
 
-/** M2 실제 실행 게이트. 환경변수가 있어도 M2-1에서는 열리지 않는다. */
+/** M2 실제 실행 게이트. 환경변수가 있어도 M2에서는 열리지 않는다. */
 export function isM2LiveAllowed(): boolean {
   return false;
 }
