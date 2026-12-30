@@ -2,6 +2,18 @@ import type { IpcOutcome, LabEnv, ResultRow, RunKind, RunOutput } from '../share
 import type { SessionSummary } from '../shared/types';
 import type { ApiEnv, ApiResultRow, ApiRunKind, ApiVendorId } from '../shared/apiIpc';
 import type { AgentEnv, AgentStatusView, CredentialPrecheck } from '../shared/agentIpc';
+import type {
+  LearnerTopicView,
+  MandatoryTopic,
+  OrgSummaryRow,
+  SessionView,
+  TopicRevision,
+  TrainingCourse,
+  TrainingInstitution,
+  TopicCourseRecognition,
+  OrganizationUnit,
+  UserAccount,
+} from '../shared/m2Types';
 import type { IpcOutcome as AgentOutcome } from '../shared/ipc';
 
 export interface LabApi {
@@ -41,10 +53,41 @@ export interface AgentLabApi {
   setLimits(limits: Record<string, number>): Promise<AgentOutcome<AgentEnv['limits']>>;
 }
 
+export interface M2LabApi {
+  env(): Promise<IpcOutcome<{ liveAllowed: boolean; budget: { requests: number; maxRequests: number; costUsd: number; maxCostUsd: number; readable: boolean } }>>;
+  login(loginId: string, password: string): Promise<IpcOutcome<SessionView>>;
+  logout(): Promise<IpcOutcome<void>>;
+  session(): Promise<IpcOutcome<SessionView | null>>;
+  admin(sessionId: string): Promise<IpcOutcome<{
+    topics: MandatoryTopic[];
+    courses: TrainingCourse[];
+    organizations: OrganizationUnit[];
+    users: Array<Pick<UserAccount, 'id' | 'loginId' | 'displayName' | 'role' | 'organizationId' | 'jobType'>>;
+    institutions: TrainingInstitution[];
+    recognitions: TopicCourseRecognition[];
+    revisions: TopicRevision[];
+    records: LearnerTopicView[];
+  }>>;
+  saveTopic(sessionId: string, input: unknown): Promise<IpcOutcome<MandatoryTopic>>;
+  registerCourse(sessionId: string, input: unknown): Promise<IpcOutcome<TrainingCourse>>;
+  recognize(sessionId: string, topicId: string, courseId: string): Promise<IpcOutcome<void>>;
+  capability(sessionId: string, institutionId: string, feature: string, allowed: boolean): Promise<IpcOutcome<void>>;
+  myTopics(sessionId: string): Promise<IpcOutcome<LearnerTopicView[]>>;
+  mockApply(sessionId: string, assignmentId: string, courseId: string): Promise<IpcOutcome<void>>;
+  sync(sessionId: string, assignmentId: string, courseId: string): Promise<IpcOutcome<LearnerTopicView>>;
+  certificate(sessionId: string, assignmentId: string, action: string, reason?: string): Promise<IpcOutcome<void>>;
+  learningSupport(sessionId: string): Promise<IpcOutcome<boolean>>;
+  setLearningSupport(sessionId: string, enabled: boolean): Promise<IpcOutcome<boolean>>;
+  requestLearningSupport(sessionId: string): Promise<IpcOutcome<never>>;
+  orgSummary(sessionId: string, educationYear: number): Promise<IpcOutcome<OrgSummaryRow[]>>;
+  setMockState(sessionId: string, input: unknown): Promise<IpcOutcome<void>>;
+}
+
 declare global {
   interface Window {
     lab: LabApi;
     apiLab: ApiLabApi;
     agentLab: AgentLabApi;
+    m2Lab: M2LabApi;
   }
 }

@@ -21,6 +21,8 @@ import { SafeLogger } from './security/logger';
 import { SecureStore } from './security/secureStore';
 import { registerAgentIpc } from './agent/agentIpc';
 import { AgentRuntime } from './agent/runtime';
+import { registerM2Ipc } from './m2/ipc';
+import { M2Runtime } from './m2/runtime';
 
 const processStartedAt = Date.now();
 const log = new SafeLogger('main');
@@ -29,8 +31,8 @@ const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 's
 
 function createWindow(): BrowserWindow {
   const win = new BrowserWindow({
-    width: 1100,
-    height: 820,
+    width: 1280,
+    height: 900,
     title: 'AI Provider Test Lab (M0)',
     webPreferences: {
       preload: join(__dirname, '../preload/index.cjs'),
@@ -129,6 +131,8 @@ async function main(): Promise<void> {
   // 화면이 로드되기 전에 IPC 를 등록한다. 로드 후에 등록하면 첫 env 조회가 실패할 수 있다.
   const win = createWindow();
   registerAgentIpc(agentRuntime, (e) => e.sender === win.webContents);
+  const m2Runtime = new M2Runtime(userData);
+  registerM2Ipc(m2Runtime, (e) => e.sender === win.webContents);
   registerApiIpc({
     connections: apiConnections,
     keys: apiKeys,
