@@ -6,7 +6,8 @@
 - M1 API Key, `api-budget.m1-openai.json`, 이전 검증 결과와 이력은 초기화하지 않는다.
 - 기준 커밋: `7957216ee723ceeaf423ae62dd8ff68d222aaf5c`
 - 병합: 사용자가 MacBook 실측을 완료하고 병합을 승인했다. MacBook 결과는 사용자가 2026-12-30 (KST)에 보고한 사실이다.
-- 이 문서 커밋은 검증 기준 커밋 `7957216ee723ceeaf423ae62dd8ff68d222aaf5c` 이후다. 기준 커밋의 코드를 다시 실측한 결과가 아니다.
+- 문서 커밋 `fe11023651851ec4b90940cbd1e7c4ac14f3b7e8`는 검증 기준 커밋 이후다. 기준 커밋의 코드를 다시 실측한 결과가 아니다.
+- M2-3 완료: PR #23 merge commit `583f4cc576d4acc0ae5113b44e23ce10447aa263`. 병합 후 main CI verify 통과. https://github.com/wh86sh90-png/_edu_Agent/actions/runs/52758715933
 
 ## 1. 한 명령 자동 검증
 
@@ -57,6 +58,8 @@ npm run m2:mac-app-verify
 | 실제 계정 로그인 | BLOCKED |
 | 유료 API 호출 | BLOCKED |
 | 실제 수강 신청 | BLOCKED |
-| 병합 | 사용자가 승인함 |
+| 병합 | 사용자 승인 후 merge commit. PR #23 병합 커밋 `583f4cc576d4acc0ae5113b44e23ce10447aa263` |
+| main CI | 통과. https://github.com/wh86sh90-png/_edu_Agent/actions/runs/52758715933 |
+| M2-3 | 완료 |
 
 Linux Cloud VM 결과는 [15-M2-3-모의검증.md](./15-M2-3-모의검증.md)에 적는다. 실제 기관 단계는 [16-M2-3-남은-BLOCKED.md](./16-M2-3-남은-BLOCKED.md)에 남긴다.
