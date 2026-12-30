@@ -19,7 +19,9 @@
     "test:watch": "vitest",
     "smoke": "node scripts/smoke.mjs",
     "m1:integration": "node scripts/m1-integration.mjs",
-    "m1:integration:live": "node scripts/m1-integration.mjs --live"
+    "m1:integration:live": "node scripts/m1-integration.mjs --live",
+    "m2:ui-check": "node scripts/m2-ui-check.mjs",
+    "m2:mac-verify": "node scripts/m2-mac-verify.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",

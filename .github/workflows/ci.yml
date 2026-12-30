@@ -29,3 +29,5 @@ jobs:
           xvfb-run -a npm run m1:integration
       - name: M1 MOCK D 조기 종료 보고서 시험(실제 API 호출 없음)
         run: xvfb-run -a node scripts/m1-check-d-early-exit.mjs
+      - name: M2-1 모의 자동 검증(실제 기관·유료 API 없음)
+        run: xvfb-run -a npm run m2:mac-verify -- --skip-build
