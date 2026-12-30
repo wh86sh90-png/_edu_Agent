@@ -57,6 +57,8 @@ export function M2Panel(): JSX.Element {
   const [courseExternalId, setCourseExternalId] = useState('DJ-PRIV-02');
   const [courseYear, setCourseYear] = useState('2026');
   const [newTopicTitle, setNewTopicTitle] = useState('가상 추가 필수교육');
+  const [newTopicYear, setNewTopicYear] = useState('2027');
+  const [summaryYear, setSummaryYear] = useState(2026);
 
   const refresh = useCallback(async () => {
     const env = await window.m2Lab.env();
@@ -75,7 +77,7 @@ export function M2Panel(): JSX.Element {
     if (s.role === 'central_admin') {
       const a = await window.m2Lab.admin(s.sessionId);
       if (a.ok) setAdmin(a.value);
-      const o = await window.m2Lab.orgSummary(s.sessionId);
+      const o = await window.m2Lab.orgSummary(s.sessionId, summaryYear);
       if (o.ok) setSummary(o.value);
       setTopics([]);
     } else {
@@ -84,7 +86,7 @@ export function M2Panel(): JSX.Element {
       const ls = await window.m2Lab.learningSupport(s.sessionId);
       if (ls.ok) setSupport(ls.value);
     }
-  }, []);
+  }, [summaryYear]);
 
   useEffect(() => {
     void refresh();
@@ -164,9 +166,10 @@ export function M2Panel(): JSX.Element {
           </div>
           <div className="buttons">
             <label>새 필수교육 <input aria-label="새 필수교육" value={newTopicTitle} onChange={(e) => setNewTopicTitle(e.target.value)} /></label>
+            <label>교육연도 <input aria-label="새 필수교육 연도" value={newTopicYear} onChange={(e) => setNewTopicYear(e.target.value)} /></label>
             <button
               onClick={() => session && void run(() => window.m2Lab.saveTopic(session.sessionId, {
-                educationYear: 2026,
+                educationYear: Number(newTopicYear),
                 title: newTopicTitle,
                 description: '가상 필수교육',
                 requiredHours: 1,
@@ -237,14 +240,14 @@ export function M2Panel(): JSX.Element {
                   <td>{row.title}</td>
                   <td>{applicationLabel[row.applicationStatus]}</td>
                   <td>{progressLabel(row.progressPercent)}</td>
-                  <td>{row.completionStatus === 'completed' ? '이수 완료' : '미이수'}</td>
+                  <td>{row.courseCompletionStatus === 'completed' ? '과정 이수' : '과정 미이수'} · {row.completionStatus === 'completed' ? '충족' : '미충족'}</td>
                   <td>{certificateLabel[row.certificateStatus]}</td>
                 </tr>
               ))}
             </tbody>
           </table>
           <div className="buttons">
-            {admin.records.filter((row) => row.completionStatus === 'completed').map((row) => (
+            {admin.records.filter((row) => row.courseCompletionStatus === 'completed').map((row) => (
               <span key={row.assignmentId} className="buttons">
                 <button onClick={() => session && void run(() => window.m2Lab.certificate(session.sessionId, row.assignmentId, 'verify'))}>{row.assignmentId} 검증</button>
                 <button onClick={() => session && void run(() => window.m2Lab.certificate(session.sessionId, row.assignmentId, 'submit'))}>{row.assignmentId} 제출</button>
@@ -253,6 +256,7 @@ export function M2Panel(): JSX.Element {
             ))}
           </div>
           <h3>조직별 현황</h3>
+          <label>집계 연도 <input aria-label="집계 연도" value={String(summaryYear)} onChange={(e) => setSummaryYear(Number(e.target.value) || 2026)} /></label>
           <table>
             <thead>
               <tr><th>조직</th><th>배정</th><th>미신청</th><th>대기</th><th>수강 중</th><th>이수</th><th>제출</th><th>이수 초과</th><th>제출 초과</th></tr>
@@ -293,7 +297,7 @@ export function M2Panel(): JSX.Element {
                   <td>{t.educationYear} {t.title}<br /><small>{t.institutionName ?? '과정 미선택'} {t.courseTitle ?? ''}</small></td>
                   <td>{applicationLabel[t.applicationStatus]}</td>
                   <td>{progressLabel(t.progressPercent)}</td>
-                  <td>{t.completionStatus === 'completed' ? '이수 완료' : '미이수'}</td>
+                  <td>{t.courseCompletionStatus === 'completed' ? '과정 이수' : '과정 미이수'} · {t.completionStatus === 'completed' ? '충족' : '미충족'}</td>
                   <td>{certificateLabel[t.certificateStatus]}</td>
                   <td>{t.completionDeadline} · {t.completionDeadlineState}</td>
                   <td>{t.certificateSubmissionDeadline} · {t.submissionDeadlineState}</td>

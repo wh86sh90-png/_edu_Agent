@@ -140,7 +140,7 @@ try {
   await waitFor('이수 완료');
   await click('이수증 등록');
   text = await waitFor('등록');
-  check('이수 완료와 이수증 등록', text.includes('이수 완료') && text.includes('등록'));
+  check('이수 완료와 이수증 등록', text.includes('충족') && text.includes('등록'));
   await click('학습 지원 전환');
   text = await waitFor('학습 지원: 활성화');
   check('학습 지원 활성화', text.includes('학습 지원: 활성화'));

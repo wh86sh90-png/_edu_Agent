@@ -63,6 +63,6 @@ contextBridge.exposeInMainWorld('m2Lab', {
   learningSupport: (sessionId: string) => ipcRenderer.invoke(M2_IPC.learningSupport, sessionId),
   setLearningSupport: (sessionId: string, enabled: boolean) => ipcRenderer.invoke(M2_IPC.setLearningSupport, sessionId, enabled),
   requestLearningSupport: (sessionId: string) => ipcRenderer.invoke(M2_IPC.requestLearningSupport, sessionId),
-  orgSummary: (sessionId: string) => ipcRenderer.invoke(M2_IPC.orgSummary, sessionId),
+  orgSummary: (sessionId: string, educationYear: number) => ipcRenderer.invoke(M2_IPC.orgSummary, sessionId, educationYear),
   setMockState: (sessionId: string, input: unknown) => ipcRenderer.invoke(M2_IPC.setMockState, sessionId, input),
 });

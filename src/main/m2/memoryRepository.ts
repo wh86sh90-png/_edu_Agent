@@ -4,16 +4,25 @@ import { validateSnapshot } from './validate';
 
 export class MemoryEducationRepository implements EducationRepository {
   private data: EducationSnapshot;
+  private chain: Promise<unknown> = Promise.resolve();
 
   constructor(initial: EducationSnapshot) {
     this.data = validateSnapshot(structuredClone(initial));
   }
 
-  async load(): Promise<EducationSnapshot> {
-    return structuredClone(this.data);
+  private serialize<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.chain.then(fn, fn);
+    this.chain = run.catch(() => undefined);
+    return run;
   }
 
-  async save(snapshot: EducationSnapshot): Promise<void> {
-    this.data = validateSnapshot(structuredClone(snapshot));
+  load(): Promise<EducationSnapshot> {
+    return this.serialize(async () => structuredClone(this.data));
+  }
+
+  save(snapshot: EducationSnapshot): Promise<void> {
+    return this.serialize(async () => {
+      this.data = validateSnapshot(structuredClone(snapshot));
+    });
   }
 }

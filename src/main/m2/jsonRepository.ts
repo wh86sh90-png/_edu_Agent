@@ -17,32 +17,51 @@ export class EducationStoreError extends Error {
  * 읽기·검증·저장에 실패하면 기존 파일을 초기화하거나 덮어쓰지 않는다.
  */
 export class JsonEducationRepository implements EducationRepository {
+  private chain: Promise<unknown> = Promise.resolve();
+
   constructor(
     private readonly file: string,
     private readonly seed: () => EducationSnapshot,
   ) {}
 
-  async load(): Promise<EducationSnapshot> {
+  private serialize<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.chain.then(fn, fn);
+    this.chain = run.catch(() => undefined);
+    return run;
+  }
+
+  load(): Promise<EducationSnapshot> {
+    return this.serialize(() => this.read());
+  }
+
+  private async read(): Promise<EducationSnapshot> {
     let raw: string;
     try {
       raw = await readFile(this.file, 'utf8');
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
         const seeded = validateSnapshot(this.seed());
-        await this.save(seeded);
+        await this.write(seeded);
         return structuredClone(seeded);
       }
       throw new EducationStoreError('교육 관리 데이터를 읽지 못했습니다. 기존 파일은 변경하지 않았습니다.');
     }
     try {
-      return validateSnapshot(JSON.parse(raw));
+      const parsed = JSON.parse(raw) as { schemaVersion?: number };
+      const valid = validateSnapshot(parsed);
+      if (parsed.schemaVersion === 1) await this.write(valid);
+      return valid;
     } catch (e) {
       const detail = e instanceof Error ? e.message : '검증 실패';
       throw new EducationStoreError(`교육 관리 데이터가 손상되어 작업을 중단했습니다. 기존 파일은 변경하지 않았습니다. (${detail})`);
     }
   }
 
-  async save(snapshot: EducationSnapshot): Promise<void> {
+  save(snapshot: EducationSnapshot): Promise<void> {
+    return this.serialize(() => this.write(snapshot));
+  }
+
+  private async write(snapshot: EducationSnapshot): Promise<void> {
     const valid = validateSnapshot(snapshot);
     const tmp = `${this.file}.tmp`;
     try {

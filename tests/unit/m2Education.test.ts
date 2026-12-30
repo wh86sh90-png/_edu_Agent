@@ -214,7 +214,7 @@ describe('M2-1 교육 관리', () => {
 
   it('조직별 현황을 집계한다', async () => {
     const { svc, admin } = await ready(new MemoryEducationRepository(seedEducation()));
-    const rows = await svc.orgSummary(admin.sessionId, 1);
+    const rows = await svc.orgSummary(admin.sessionId, 1, 2026);
     const school = rows.find((r) => r.organizationId === 'org-school-a');
     expect(school?.assigned).toBe(1);
     expect(school?.notApplied).toBe(1);
@@ -248,6 +248,142 @@ describe('M2-1 교육 관리', () => {
       const mine = await svc.myTopics(learner.sessionId, 2);
       expect(mine[0]?.title).toBe('개인정보 보호 교육');
     }
+  });
+
+  it('교육연도를 바꾸면 이전 이수 실적이 새 연도로 넘어가지 않는다', async () => {
+    const repo = new MemoryEducationRepository(seedEducation());
+    const { svc, admin, learner, danjae } = await ready(repo);
+    danjae.setOfficialState('user-learner-1', 'DJ-PRIV-01', 2026, {
+      applicationStatus: 'applied', progressPercent: 100, completionStatus: 'completed', completedAt: '2026-05-01T00:00:00+09:00',
+    });
+    await svc.syncFromMock(learner.sessionId, 2, 'asg-1', 'course-danjae-privacy-2026');
+    await svc.transitionCertificate(learner.sessionId, 2, 'asg-1', 'register');
+    await expect(svc.saveTopic(admin.sessionId, 1, {
+      id: 'topic-privacy-2026', educationYear: 2027, title: '개인정보 보호 교육', description: '연도 변경',
+      requiredHours: 2, completionDeadline: '2027-12-31', certificateSubmissionDeadline: '2028-01-15', targets: [{ kind: 'all' }],
+    })).rejects.toThrow('교육연도는 변경할 수 없습니다');
+    const next = await svc.saveTopic(admin.sessionId, 1, {
+      educationYear: 2027, title: '개인정보 보호 교육', description: '2027',
+      requiredHours: 2, completionDeadline: '2027-12-31', certificateSubmissionDeadline: '2028-01-15', targets: [{ kind: 'all' }],
+    });
+    const mine = await svc.myTopics(learner.sessionId, 2);
+    const previous = mine.find((t) => t.topicId === 'topic-privacy-2026');
+    const fresh = mine.find((t) => t.topicId === next.id);
+    expect(previous?.completionStatus).toBe('completed');
+    expect(previous?.certificateStatus).toBe('registered');
+    expect(fresh?.educationYear).toBe(2027);
+    expect(fresh?.completionStatus).toBe('not_completed');
+    expect(fresh?.certificateStatus).toBe('not_registered');
+    const summary = await svc.orgSummary(admin.sessionId, 1, 2027);
+    expect(summary.find((r) => r.organizationId === 'org-school-a')?.completed).toBe(0);
+    const data = await repo.load();
+    expect(data.courseResults.some((r) => r.courseId === 'course-danjae-privacy-2026' && r.certificate.status === 'registered')).toBe(true);
+  });
+
+  it('비인정 과정과 비활성 배정은 어댑터 호출 전에 차단한다', async () => {
+    const repo = new MemoryEducationRepository(seedEducation());
+    const { svc, admin, learner, danjae } = await ready(repo);
+    const extra = await svc.registerCourse(admin.sessionId, 1, {
+      institutionId: 'inst-danjae-mock', externalCourseId: 'DJ-OTHER', educationYear: 2026, title: '비인정', hours: 1,
+    });
+    const before = danjae.calls;
+    await expect(svc.mockApply(learner.sessionId, 2, 'asg-1', extra.id)).rejects.toThrow('인정되지 않은');
+    await expect(svc.syncFromMock(learner.sessionId, 2, 'asg-1', extra.id)).rejects.toThrow('인정되지 않은');
+    const data = await repo.load();
+    const assignment = data.assignments.find((a) => a.id === 'asg-1');
+    if (assignment) assignment.active = false;
+    await repo.save(data);
+    await expect(svc.mockApply(learner.sessionId, 2, 'asg-1', 'course-danjae-privacy-2026')).rejects.toThrow('비활성');
+    expect(danjae.calls).toBe(before);
+  });
+
+  it('과정을 바꿔도 이전 과정의 이수와 이수증을 보존한다', async () => {
+    const { svc, learner, danjae, other } = await ready(new MemoryEducationRepository(seedEducation()));
+    danjae.setOfficialState('user-learner-1', 'DJ-PRIV-01', 2026, {
+      applicationStatus: 'applied', progressPercent: 100, completionStatus: 'completed', completedAt: '2026-05-01T00:00:00+09:00',
+    });
+    await svc.syncFromMock(learner.sessionId, 2, 'asg-1', 'course-danjae-privacy-2026');
+    await svc.transitionCertificate(learner.sessionId, 2, 'asg-1', 'register');
+    other.setOfficialState('user-learner-1', 'OT-PRIV-01', 2026, {
+      applicationStatus: 'applied', progressPercent: 10, completionStatus: 'not_completed',
+    });
+    const view = await svc.syncFromMock(learner.sessionId, 2, 'asg-1', 'course-other-privacy-2026');
+    expect(view.courseCompletionStatus).toBe('not_completed');
+    expect(view.completionStatus).toBe('completed');
+    expect(view.certificateStatus).toBe('not_registered');
+    const listed = await svc.topicsForUser(learner.sessionId, 2, 'user-learner-1');
+    expect(listed[0]?.completionStatus).toBe('completed');
+  });
+
+  it('재실행 후 초기 모의 상태가 기존 이수 기록을 덮어쓰지 않는다', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'm2-restart-'));
+    const file = join(dir, 'education.json');
+    const first = adapters();
+    const svc = new EducationService(new JsonEducationRepository(file, () => seedEducation()), first.map, () => new Date('2026-06-01T00:00:00+09:00'));
+    const learner = await svc.login(2, 'learner1', 'mock-learner-pass');
+    first.danjae.setOfficialState('user-learner-1', 'DJ-PRIV-01', 2026, {
+      applicationStatus: 'applied', progressPercent: 100, completionStatus: 'completed', completedAt: '2026-05-01T00:00:00+09:00',
+    });
+    await svc.syncFromMock(learner.sessionId, 2, 'asg-1', 'course-danjae-privacy-2026');
+    const restarted = adapters();
+    const svc2 = new EducationService(new JsonEducationRepository(file, () => seedEducation()), restarted.map, () => new Date('2026-06-01T00:00:00+09:00'));
+    const learner2 = await svc2.login(2, 'learner1', 'mock-learner-pass');
+    expect((await svc2.myTopics(learner2.sessionId, 2))[0]?.completionStatus).toBe('completed');
+    await svc2.syncFromMock(learner2.sessionId, 2, 'asg-1', 'course-danjae-privacy-2026');
+    const after = (await svc2.myTopics(learner2.sessionId, 2))[0];
+    expect(after?.completionStatus).toBe('completed');
+    expect(after?.progressPercent).toBe(100);
+  });
+
+  it('동시 수정이 한쪽 변경을 잃지 않는다', async () => {
+    const repo = new MemoryEducationRepository(seedEducation());
+    const { svc, admin } = await ready(repo);
+    await Promise.all([
+      svc.saveTopic(admin.sessionId, 1, {
+        id: 'topic-privacy-2026', educationYear: 2026, title: '제목 A', description: 'a', requiredHours: 2,
+        completionDeadline: '2026-12-31', certificateSubmissionDeadline: '2027-01-15', targets: [{ kind: 'all' }],
+      }),
+      svc.registerCourse(admin.sessionId, 1, {
+        institutionId: 'inst-danjae-mock', externalCourseId: 'DJ-RACE', educationYear: 2026, title: '동시', hours: 1,
+      }),
+    ]);
+    const data = await repo.load();
+    expect(data.topics[0]?.title).toBe('제목 A');
+    expect(data.courses.some((c) => c.externalCourseId === 'DJ-RACE')).toBe(true);
+  });
+
+  it('저장 실패 시 기존 데이터를 유지한다', async () => {
+    const inner = new MemoryEducationRepository(seedEducation());
+    let fail = false;
+    const repo = {
+      load: () => inner.load(),
+      save: async (snapshot: Parameters<MemoryEducationRepository['save']>[0]) => {
+        if (fail) throw new Error('저장 실패');
+        await inner.save(snapshot);
+      },
+    };
+    const { svc, admin } = await ready(repo);
+    fail = true;
+    await expect(svc.saveTopic(admin.sessionId, 1, {
+      id: 'topic-privacy-2026', educationYear: 2026, title: '실패 제목', description: 'x', requiredHours: 2,
+      completionDeadline: '2026-12-31', certificateSubmissionDeadline: '2027-01-15', targets: [{ kind: 'all' }],
+    })).rejects.toThrow('저장 실패');
+    expect((await inner.load()).topics[0]?.title).toBe('개인정보 보호 교육');
+  });
+
+  it('잘못된 교육시간과 날짜와 참조를 거부한다', async () => {
+    const { svc, admin } = await ready(new MemoryEducationRepository(seedEducation()));
+    await expect(svc.registerCourse(admin.sessionId, 1, {
+      institutionId: 'inst-danjae-mock', externalCourseId: 'DJ-BAD', educationYear: 2026, title: '음수', hours: -3,
+    })).rejects.toThrow('교육시간');
+    await expect(svc.saveTopic(admin.sessionId, 1, {
+      educationYear: 2026, title: '잘못된 기한', description: '', requiredHours: 1,
+      completionDeadline: '2026-13-40', certificateSubmissionDeadline: '2027-01-15', targets: [{ kind: 'all' }],
+    })).rejects.toThrow('날짜');
+    await expect(svc.saveTopic(admin.sessionId, 1, {
+      educationYear: 2026, title: '없는 조직', description: '', requiredHours: 1,
+      completionDeadline: '2026-12-31', certificateSubmissionDeadline: '2027-01-15', targets: [{ kind: 'organization', organizationId: 'missing' }],
+    })).rejects.toThrow('배정 대상');
   });
 
   it('M2 예산 상한과 잠금이 M1 파일과 분리된다', async () => {

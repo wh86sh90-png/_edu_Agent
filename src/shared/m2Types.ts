@@ -1,6 +1,6 @@
 /** M2-1 필수교육 관리 데이터 모델. 모든 계정·조직·과정은 가상 데이터만 사용한다. */
 
-export const EDUCATION_SCHEMA_VERSION = 1;
+export const EDUCATION_SCHEMA_VERSION = 2;
 
 export type Role = 'central_admin' | 'learner';
 
@@ -129,12 +129,11 @@ export interface CertificateRecord {
   checkedAt: string | null;
 }
 
-export interface PersonalTrainingRecord {
+/** 과정별 공식 실적. 과정을 바꿔도 이 기록은 해당 과정에 남는다. */
+export interface CourseResult {
   id: string;
-  assignmentId: string;
   userId: string;
-  topicId: string;
-  courseId: string | null;
+  courseId: string;
   applicationStatus: ApplicationStatus;
   /** null은 미확인, 0은 기관이 확인한 0% */
   progressPercent: number | null;
@@ -144,6 +143,17 @@ export interface PersonalTrainingRecord {
   progressSource: SourceStamp | null;
   completionSource: SourceStamp | null;
   applicationSource: SourceStamp | null;
+  updatedAt: string;
+}
+
+/** 필수교육 배정. 선택 과정과 충족 여부는 과정별 실적에서 계산한다. */
+export interface PersonalTrainingRecord {
+  id: string;
+  assignmentId: string;
+  userId: string;
+  topicId: string;
+  /** 현재 선택한 과정. 이전 과정 실적은 courseResults에 남는다. */
+  courseId: string | null;
   updatedAt: string;
 }
 
@@ -173,6 +183,7 @@ export interface EducationSnapshot {
   recognitions: TopicCourseRecognition[];
   assignments: Assignment[];
   records: PersonalTrainingRecord[];
+  courseResults: CourseResult[];
   learningSupport: LearningSupportPreference[];
   audit: AuditEvent[];
 }
@@ -199,6 +210,9 @@ export interface LearnerTopicView {
   submissionDeadlineState: DeadlineState;
   applicationStatus: ApplicationStatus;
   progressPercent: number | null;
+  /** 선택한 과정의 공식 이수 상태 */
+  courseCompletionStatus: CompletionStatus;
+  /** 인정 과정 중 하나라도 공식 이수하면 충족 */
   completionStatus: CompletionStatus;
   certificateStatus: CertificateStatus;
   courseTitle: string | null;
@@ -208,6 +222,7 @@ export interface LearnerTopicView {
 }
 
 export interface OrgSummaryRow {
+  educationYear: number;
   organizationId: string;
   organizationName: string;
   assigned: number;

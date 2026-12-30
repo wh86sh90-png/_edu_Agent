@@ -1,6 +1,5 @@
 import { hashPassword } from './passwords';
 import { EDUCATION_SCHEMA_VERSION, type EducationSnapshot, type InstitutionFeature, type TrainingInstitution } from '../../shared/m2Types';
-import { emptyCertificate } from './validate';
 
 const FEATURES: InstitutionFeature[] = [
   'searchCourses',
@@ -168,14 +167,6 @@ export function seedEducation(now = new Date('2026-03-02T00:00:00+09:00')): Educ
         userId: 'user-learner-1',
         topicId: 'topic-privacy-2026',
         courseId: null,
-        applicationStatus: 'not_applied',
-        progressPercent: null,
-        completionStatus: 'not_completed',
-        completedAt: null,
-        certificate: emptyCertificate(),
-        progressSource: null,
-        completionSource: null,
-        applicationSource: null,
         updatedAt: at,
       },
       {
@@ -184,17 +175,10 @@ export function seedEducation(now = new Date('2026-03-02T00:00:00+09:00')): Educ
         userId: 'user-learner-2',
         topicId: 'topic-privacy-2026',
         courseId: null,
-        applicationStatus: 'not_applied',
-        progressPercent: null,
-        completionStatus: 'not_completed',
-        completedAt: null,
-        certificate: emptyCertificate(),
-        progressSource: null,
-        completionSource: null,
-        applicationSource: null,
         updatedAt: at,
       },
     ],
+    courseResults: [],
     learningSupport: [
       { userId: 'user-learner-1', enabled: false, updatedAt: at },
       { userId: 'user-learner-2', enabled: false, updatedAt: at },

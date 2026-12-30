@@ -58,10 +58,35 @@ export class MockLmsAdapter implements LmsAdapter {
   constructor(
     readonly adapterId: string,
     private readonly courses: AdapterCourse[],
+    private readonly onChange?: () => void,
   ) {}
 
   private touch(): void {
     this.calls += 1;
+  }
+
+  /** 저장된 모의 상태가 있을 때만 공식 조회로 본다. 없으면 미확인이다. */
+  hasState(userId: string, externalCourseId: string, educationYear: number): boolean {
+    return this.state.has(key(userId, externalCourseId, educationYear));
+  }
+
+  exportState(): Array<{ userId: string; externalCourseId: string; educationYear: number } & MockState> {
+    return [...this.state.entries()].map(([k, row]) => {
+      const [userId, externalCourseId, year] = k.split('|');
+      return { userId: userId ?? '', externalCourseId: externalCourseId ?? '', educationYear: Number(year), ...row };
+    });
+  }
+
+  importState(rows: Array<{ userId: string; externalCourseId: string; educationYear: number } & MockState>): void {
+    this.state.clear();
+    for (const row of rows) {
+      this.state.set(key(row.userId, row.externalCourseId, row.educationYear), {
+        applicationStatus: row.applicationStatus,
+        progressPercent: row.progressPercent,
+        completionStatus: row.completionStatus,
+        completedAt: row.completedAt,
+      });
+    }
   }
 
   private row(userId: string, externalCourseId: string, educationYear: number): MockState {
@@ -78,6 +103,12 @@ export class MockLmsAdapter implements LmsAdapter {
   setOfficialState(userId: string, externalCourseId: string, educationYear: number, patch: Partial<MockState>): void {
     const row = this.row(userId, externalCourseId, educationYear);
     Object.assign(row, patch);
+    this.onChange?.();
+  }
+
+  /** 상태가 없으면 기본값을 만들지 않고 미확인으로 둔다. */
+  peek(userId: string, externalCourseId: string, educationYear: number): MockState | null {
+    return this.state.get(key(userId, externalCourseId, educationYear)) ?? null;
   }
 
   async searchCourses(query: string): Promise<AdapterCourse[]> {
@@ -93,31 +124,32 @@ export class MockLmsAdapter implements LmsAdapter {
 
   async getEnrollment(userId: string, externalCourseId: string, educationYear: number): Promise<AdapterEnrollment> {
     this.touch();
-    return { applicationStatus: this.row(userId, externalCourseId, educationYear).applicationStatus };
+    return { applicationStatus: this.peek(userId, externalCourseId, educationYear)?.applicationStatus ?? 'not_applied' };
   }
 
   async apply(userId: string, externalCourseId: string, educationYear: number): Promise<AdapterEnrollment> {
     this.touch();
     const row = this.row(userId, externalCourseId, educationYear);
     if (row.applicationStatus === 'not_applied') row.applicationStatus = 'pending';
+    this.onChange?.();
     return { applicationStatus: row.applicationStatus };
   }
 
   async getProgress(userId: string, externalCourseId: string, educationYear: number): Promise<AdapterProgress> {
     this.touch();
-    return { progressPercent: this.row(userId, externalCourseId, educationYear).progressPercent };
+    return { progressPercent: this.peek(userId, externalCourseId, educationYear)?.progressPercent ?? null };
   }
 
   async getCompletion(userId: string, externalCourseId: string, educationYear: number): Promise<AdapterCompletion> {
     this.touch();
-    const row = this.row(userId, externalCourseId, educationYear);
-    return { completionStatus: row.completionStatus, completedAt: row.completedAt };
+    const row = this.peek(userId, externalCourseId, educationYear);
+    return { completionStatus: row?.completionStatus ?? 'not_completed', completedAt: row?.completedAt ?? null };
   }
 
   async getCertificate(userId: string, externalCourseId: string, educationYear: number): Promise<AdapterCertificate> {
     this.touch();
-    const row = this.row(userId, externalCourseId, educationYear);
-    if (row.completionStatus !== 'completed') return { available: false, fileName: null };
+    const row = this.peek(userId, externalCourseId, educationYear);
+    if (!row || row.completionStatus !== 'completed') return { available: false, fileName: null };
     return { available: true, fileName: `${externalCourseId}-${educationYear}-certificate.pdf` };
   }
 }

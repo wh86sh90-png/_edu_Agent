@@ -79,7 +79,7 @@ export interface M2LabApi {
   learningSupport(sessionId: string): Promise<IpcOutcome<boolean>>;
   setLearningSupport(sessionId: string, enabled: boolean): Promise<IpcOutcome<boolean>>;
   requestLearningSupport(sessionId: string): Promise<IpcOutcome<never>>;
-  orgSummary(sessionId: string): Promise<IpcOutcome<OrgSummaryRow[]>>;
+  orgSummary(sessionId: string, educationYear: number): Promise<IpcOutcome<OrgSummaryRow[]>>;
   setMockState(sessionId: string, input: unknown): Promise<IpcOutcome<void>>;
 }
 

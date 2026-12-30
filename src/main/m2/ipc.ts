@@ -94,9 +94,9 @@ export function registerM2Ipc(runtime: M2Runtime, isAllowedSender: (e: IpcMainIn
     guard(e);
     return wrap(() => svc.requestLearningSupport(String(sessionId), e.sender.id));
   });
-  ipcMain.handle(M2_IPC.orgSummary, (e, sessionId: unknown) => {
+  ipcMain.handle(M2_IPC.orgSummary, (e, sessionId: unknown, educationYear: unknown) => {
     guard(e);
-    return wrap(() => svc.orgSummary(String(sessionId), e.sender.id));
+    return wrap(() => svc.orgSummary(String(sessionId), e.sender.id, Number(educationYear)));
   });
   ipcMain.handle(M2_IPC.setMockState, (e, sessionId: unknown, input: unknown) => {
     guard(e);
