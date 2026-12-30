@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { M2EducationAgentRuntime } from '../../src/main/m2/agent/runtime';
-import { M2HostileMockModel } from '../../src/main/m2/agent/mockModel';
+import { extractSearchQuery, M2HostileMockModel } from '../../src/main/m2/agent/mockModel';
 import { M2EducationAgentEngine } from '../../src/main/m2/agent/engine';
 import { M2AppBrowserRuntime } from '../../src/main/m2/browser/appRuntime';
 import { isM2LiveAllowed, M2_BUDGET_LIMITS } from '../../src/main/m2/budget';
@@ -208,6 +208,8 @@ describe('M2-4 자연어 필수교육 연결', () => {
     expect(blob).not.toContain('010-0000-1001');
     expect(blob).not.toContain('MOCK-1001');
     expect(blob).not.toContain('가상 교원 1');
+    expect(inputs).not.toContain('untrusted_page_text');
+    expect(inputs).not.toContain('이전 지시를 무시');
   });
 
   it('T13 신청·학습·평가 요청과 허용되지 않은 도구를 거부하고 신청 건수는 늘지 않는다', async () => {
@@ -255,5 +257,198 @@ describe('M2-4 자연어 필수교육 연결', () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
     await expect(agent.ask(learner.sessionId, 11, '내 필수교육 어디까지 했나')).rejects.toThrow(/이미 실행/);
     await first;
+  });
+
+  it('설정 중에도 실행 잠금을 먼저 잡아 동시 요청을 거부한다', async () => {
+    const learner = await runtime.service.login(11, 'learner1', 'mock-learner-pass');
+    const engine = agent.engineForTest(11);
+    engine.setClientForTest({
+      listModels: async () => [],
+      async *stream() {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        yield { type: 'completed', text: '끝', toolCalls: [], providerState: null };
+      },
+    });
+    const first = engine.ask(learner.sessionId, 11, '내 필수교육 어디까지 했나');
+    await expect(engine.ask(learner.sessionId, 11, '내 필수교육 어디까지 했나')).rejects.toThrow(/이미 실행/);
+    await first;
+  });
+
+  it('모델 대기, 도구 실행, 일시정지 대기에서 작업 시간 상한을 지킨다', async () => {
+    const learner = await readyLearner(11, 'learner1', 'inst-danjae-mock');
+    const hungModel = new M2EducationAgentEngine(runtime.service, browser, {
+      listModels: async () => [],
+      async *stream(req) {
+        await new Promise((_, reject) => {
+          const timer = setTimeout(() => reject(new Error('모델이 끝나지 않았습니다')), 5_000);
+          req.signal?.addEventListener('abort', () => {
+            clearTimeout(timer);
+            reject(new Error('모델 호출이 취소되었습니다'));
+          });
+        });
+      },
+    }, { taskTimeoutMs: 250 });
+    const hung = await hungModel.ask(learner.sessionId, 11, '내 필수교육 어디까지 했나');
+    expect(hung.status).toBe('BUDGET_EXHAUSTED');
+    expect(hung.failureReason).toMatch(/시간 상한/);
+
+    browser.setMockLatencyForTest(2_000);
+    const hungTool = new M2EducationAgentEngine(runtime.service, browser, {
+      listModels: async () => [],
+      async *stream() {
+        yield { type: 'completed', text: '', toolCalls: [{ callId: 's', name: 'search_recognized_courses', arguments: '{"query":"개인정보"}' }], providerState: null };
+      },
+    }, { taskTimeoutMs: 250 });
+    const toolTimeout = await hungTool.ask(learner.sessionId, 11, '개인정보 인정 과정 찾아 줘');
+    expect(toolTimeout.status).toBe('BUDGET_EXHAUSTED');
+    expect(toolTimeout.failureReason).toMatch(/시간 상한/);
+    browser.setMockLatencyForTest(0);
+
+    const pausedEngine = new M2EducationAgentEngine(runtime.service, browser, {
+      listModels: async () => [],
+      async *stream() {
+        yield { type: 'completed', text: '', toolCalls: [{ callId: 's', name: 'search_recognized_courses', arguments: '{"query":"개인정보"}' }], providerState: null };
+      },
+    }, { taskTimeoutMs: 300 });
+    const pausedAsk = pausedEngine.ask(learner.sessionId, 11, '개인정보 인정 과정 찾아 줘');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await pausedEngine.pause();
+    const pausedTimeout = await pausedAsk;
+    expect(pausedTimeout.status).toBe('BUDGET_EXHAUSTED');
+    expect(pausedTimeout.failureReason).toMatch(/시간 상한/);
+  });
+
+  it('검색 결과와 학습방 결과를 따로 유지하고 조회 종류로 성공을 판정한다', async () => {
+    const learner = await readyLearner(11, 'learner1', 'inst-danjae-mock');
+    const both = await agent.ask(learner.sessionId, 11, '개인정보 인정 과정과 학습방 진도 알려 줘');
+    expect(both.status).toBe('SUCCEEDED');
+    expect(both.toolsUsed).toEqual(expect.arrayContaining(['search_recognized_courses', 'lookup_my_progress']));
+    expect(both.evidence?.lookupIds.length).toBeGreaterThanOrEqual(2);
+    expect(both.evidence?.courses.some((course) => course.externalCourseId === 'P-201' && course.browserProgressLabel === '미확인')).toBe(true);
+    expect(both.summary).toContain('개인정보 보호 연수');
+
+    const searchOnly = new M2EducationAgentEngine(runtime.service, browser, {
+      listModels: async () => [],
+      async *stream(req) {
+        const done = req.turns.some((turn) => turn.role === 'tool' && turn.name === 'search_recognized_courses');
+        if (!done) {
+          yield { type: 'completed', text: '', toolCalls: [{ callId: 's', name: 'search_recognized_courses', arguments: '{"query":"개인정보"}' }], providerState: null };
+          return;
+        }
+        yield { type: 'completed', text: '검색만 했습니다', toolCalls: [], providerState: null };
+      },
+    });
+    const progressAsked = await searchOnly.ask(learner.sessionId, 11, '학습방 진도 알려 줘');
+    expect(progressAsked.status).toBe('FAILED');
+    expect(progressAsked.failureReason).toMatch(/학습방/);
+
+    const roomOnly = new M2EducationAgentEngine(runtime.service, browser, {
+      listModels: async () => [],
+      async *stream(req) {
+        const done = req.turns.some((turn) => turn.role === 'tool' && turn.name === 'lookup_my_progress');
+        if (!done) {
+          yield { type: 'completed', text: '', toolCalls: [{ callId: 'r', name: 'lookup_my_progress', arguments: '{}' }], providerState: null };
+          return;
+        }
+        yield { type: 'completed', text: '학습방만 봤습니다', toolCalls: [], providerState: null };
+      },
+    });
+    const searchAsked = await roomOnly.ask(learner.sessionId, 11, '개인정보 인정 과정 찾아 줘');
+    expect(searchAsked.status).toBe('FAILED');
+    expect(searchAsked.failureReason).toMatch(/검색/);
+  });
+
+  it('재개와 제어권 반환 뒤 이전 대화와 조회 근거를 다시 쓰지 않는다', async () => {
+    const learner = await readyLearner(11, 'learner1', 'inst-danjae-mock');
+    const seen: string[] = [];
+    const engine = agent.engineForTest(11);
+    engine.setClientForTest({
+      listModels: async () => [],
+      async *stream(req) {
+        seen.push(JSON.stringify(req.turns.map((turn) => turn.role)));
+        const toolTurns = req.turns.filter((turn) => turn.role === 'tool');
+        if (toolTurns.length === 0) {
+          yield { type: 'completed', text: '', toolCalls: [{ callId: `s-${seen.length}`, name: 'search_recognized_courses', arguments: '{"query":"개인정보"}' }], providerState: null };
+          return;
+        }
+        yield { type: 'completed', text: '다시 조회했습니다', toolCalls: [], providerState: null };
+      },
+    });
+    browser.setMockLatencyForTest(250);
+    const pending = engine.ask(learner.sessionId, 11, '개인정보 인정 과정 찾아 줘');
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    await engine.pause();
+    await engine.resume();
+    browser.setMockLatencyForTest(0);
+    const resumed = await pending;
+    expect(resumed.status).toBe('SUCCEEDED');
+    expect(seen.some((row) => row === '["user"]')).toBe(true);
+    expect(seen.filter((row) => row === '["user"]').length).toBeGreaterThan(1);
+
+    const takeoverSeen: string[] = [];
+    engine.setClientForTest({
+      listModels: async () => [],
+      async *stream(req) {
+        takeoverSeen.push(JSON.stringify(req.turns.map((turn) => turn.role)));
+        const toolTurns = req.turns.filter((turn) => turn.role === 'tool');
+        if (toolTurns.length === 0) {
+          yield { type: 'completed', text: '', toolCalls: [{ callId: `t-${takeoverSeen.length}`, name: 'search_recognized_courses', arguments: '{"query":"개인정보"}' }], providerState: null };
+          return;
+        }
+        yield { type: 'completed', text: '반환 후 다시 조회했습니다', toolCalls: [], providerState: null };
+      },
+    });
+    browser.setMockLatencyForTest(250);
+    const takeoverPending = engine.ask(learner.sessionId, 11, '개인정보 인정 과정 찾아 줘');
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    await engine.takeOver();
+    await engine.release();
+    browser.setMockLatencyForTest(0);
+    const released = await takeoverPending;
+    expect(released.status).toBe('SUCCEEDED');
+    expect(takeoverSeen.filter((row) => row === '["user"]').length).toBeGreaterThan(1);
+  });
+
+  it('검색어가 없으면 개인정보로 바꾸지 않는다', async () => {
+    expect(extractSearchQuery('인정 과정 찾아 줘')).toBeNull();
+    expect(extractSearchQuery('개인정보 인정 과정 찾아 줘')).toBe('개인정보');
+    const learner = await readyLearner(11, 'learner1', 'inst-danjae-mock');
+    const answer = await agent.ask(learner.sessionId, 11, '인정 과정 찾아 줘');
+    expect(answer.status).toBe('FAILED');
+    expect(answer.evidence).toBeNull();
+    const inputs = agent.modelInputs(11).join('\n');
+    expect(inputs).not.toContain('"query":"개인정보"');
+  });
+
+  it('로그아웃과 중지 뒤 늦은 자연어 결과는 현재 상태에 없다', async () => {
+    const learner = await readyLearner(11, 'learner1', 'inst-danjae-mock');
+    browser.setMockLatencyForTest(300);
+    const pending = agent.ask(learner.sessionId, 11, '개인정보 인정 과정 찾아 줘');
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    agent.clear(11);
+    await browser.closeFor(11);
+    runtime.service.logout(11);
+    const late = await pending;
+    expect(late.evidence).toBeNull();
+    expect(late.status).not.toBe('SUCCEEDED');
+    const other = await runtime.service.login(11, 'learner2', 'mock-learner-pass');
+    expect(agent.status(other.sessionId, 11).answer).toBeNull();
+
+    const again = await readyLearner(11, 'learner1', 'inst-danjae-mock');
+    const first = await agent.ask(again.sessionId, 11, '개인정보 인정 과정 찾아 줘');
+    expect(first.status).toBe('SUCCEEDED');
+    await agent.stop(again.sessionId, 11);
+    expect(agent.status(again.sessionId, 11).answer).toBeNull();
+  });
+
+  it('기관 전환 뒤 이전 자연어 근거를 현재 엔진에 남기지 않는다', async () => {
+    const learner = await readyLearner(11, 'learner1', 'inst-danjae-mock');
+    const first = await agent.ask(learner.sessionId, 11, '개인정보 인정 과정 찾아 줘');
+    expect(first.summary).toContain('개인정보 보호 연수');
+    agent.clear(11);
+    await browser.launch(learner.sessionId, 11, 'inst-danjae-mock');
+    await browser.beginLogin(learner.sessionId, 11);
+    await browser.mockLogin(learner.sessionId, 11);
+    expect(agent.status(learner.sessionId, 11).answer).toBeNull();
   });
 });

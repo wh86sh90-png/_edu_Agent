@@ -10,7 +10,11 @@ const wrap = async <T>(fn: () => Promise<T> | T): Promise<{ ok: true; value: T }
   }
 };
 
-export function registerM2BrowserIpc(runtime: M2AppBrowserRuntime, isAllowedSender: (e: IpcMainInvokeEvent) => boolean): void {
+export function registerM2BrowserIpc(
+  runtime: M2AppBrowserRuntime,
+  isAllowedSender: (e: IpcMainInvokeEvent) => boolean,
+  onInstitutionLaunch?: (webContentsId: number) => void,
+): void {
   const guard = (e: IpcMainInvokeEvent) => {
     if (!isAllowedSender(e)) throw new Error('허용되지 않은 호출자');
   };
@@ -27,6 +31,7 @@ export function registerM2BrowserIpc(runtime: M2AppBrowserRuntime, isAllowedSend
     guard(e);
     return wrap(() => {
       if (typeof institutionId !== 'string' || !institutionId) throw new Error('연수기관을 선택하세요');
+      onInstitutionLaunch?.(e.sender.id);
       return runtime.launch(sessionIdOf(sessionId), e.sender.id, institutionId);
     });
   });

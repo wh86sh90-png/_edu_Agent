@@ -102,16 +102,27 @@ function nextTool(request: string, done: Set<string>): { name: string; arguments
   const wantsSearch = /찾아|검색|인정\s*과정|과정\s*찾/.test(request);
   const wantsProgress = /진도|학습방|수강\s*현황/.test(request);
   if (wantsStatus && !done.has('read_own_status')) return { name: 'read_own_status', arguments: {} };
-  if (wantsSearch && !done.has('search_recognized_courses')) return { name: 'search_recognized_courses', arguments: { query: queryOf(request) } };
+  if (wantsSearch && !done.has('search_recognized_courses')) {
+    const query = extractSearchQuery(request);
+    if (!query) return null;
+    return { name: 'search_recognized_courses', arguments: { query } };
+  }
   if (wantsProgress && !done.has('lookup_my_progress')) return { name: 'lookup_my_progress', arguments: {} };
   if (!wantsStatus && !wantsSearch && !wantsProgress && !done.has('read_own_status')) return { name: 'read_own_status', arguments: {} };
   return null;
 }
 
-function queryOf(request: string): string {
-  if (request.includes('정보보안')) return '정보보안';
-  if (request.includes('청렴')) return '청렴';
-  if (request.includes('산업안전')) return '산업안전';
-  if (request.includes('개인정보')) return '개인정보';
-  return '개인정보';
+/** 사용자 요청에서 검색어를 뽑는다. 주제어가 없으면 기본 주제로 바꾸지 않는다. */
+export function extractSearchQuery(request: string): string | null {
+  const cleaned = request
+    .replace(/필수교육|현황|어디까지|했나/g, ' ')
+    .replace(/인정\s*과정/g, ' ')
+    .replace(/찾아\s*줘|검색해\s*줘|알려\s*줘|해\s*줘/g, ' ')
+    .replace(/찾아|검색|과정|진도|학습방|수강|알려|조회/g, ' ')
+    .replace(/(^|\s)과(\s|$)/g, ' ')
+    .replace(/[?？.!]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned || cleaned.length > 80) return null;
+  return cleaned;
 }

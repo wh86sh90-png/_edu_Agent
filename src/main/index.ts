@@ -145,7 +145,9 @@ async function main(): Promise<void> {
     m2Agent.clear(id);
     await m2Browser.closeFor(id);
   });
-  registerM2BrowserIpc(m2Browser, (e) => e.sender === win.webContents);
+  registerM2BrowserIpc(m2Browser, (e) => e.sender === win.webContents, (id) => {
+    m2Agent.clear(id);
+  });
   registerM2AgentIpc(m2Agent, (e) => e.sender === win.webContents);
   app.on('before-quit', () => {
     void m2Browser.stopAll();
