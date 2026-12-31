@@ -702,8 +702,12 @@ export class AgentEngine {
     ) {
       task.enrollmentApproval = { count: (task.enrollmentApproval?.count ?? 0) + 1, last: 'pending' };
     }
-    return new Promise((resolve) => {
+    return (async () => {
       const id = createHash('sha256').update(`${task.id}:${tool}:${subject.fingerprint}:${Date.now()}`).digest('hex').slice(0, 16);
+      let decision!: (value: { approved: boolean; reason: string; invalidatedByTakeover?: boolean }) => void;
+      const decisionPromise = new Promise<{ approved: boolean; reason: string; invalidatedByTakeover?: boolean }>((resolve) => {
+        decision = resolve;
+      });
       this.pending = {
         id,
         taskId: task.id,
@@ -711,26 +715,29 @@ export class AgentEngine {
         subject,
         requestedAt: new Date().toISOString(),
         resolve: (approved) => {
-          void this.d.history.event({ taskId: task.id, type: 'approval', summary: `${approved ? '승인' : '거부'}: ${subject.action} / 대상 ${subject.target}` });
-          if (subject.action === '로그인') {
-            const userRejected = !approved && !this.stopRequested && this.cancelReason !== 'timeout' && this.cancelReason !== 'pause' && this.cancelReason !== 'takeover';
-            this.loginRejected = userRejected;
-          }
-          const held = task.status === 'PAUSED' || task.status === 'USER_CONTROL' || this.stopRequested || this.suppressRun || this.taskTimedOut();
-          void this.setStatus(held ? task.status : 'RUNNING');
-          resolve(
-            approved
-              ? { approved: true, reason: '' }
-              : {
-                  approved: false,
-                  reason: this.stopRequested ? '작업이 중단되었습니다' : '사용자가 승인하지 않았습니다',
-                  invalidatedByTakeover: !this.stopRequested && this.cancelReason === 'takeover',
-                },
-          );
+          void (async () => {
+            await this.d.history.event({ taskId: task.id, type: 'approval', summary: `${approved ? '승인' : '거부'}: ${subject.action} / 대상 ${subject.target}` });
+            if (subject.action === '로그인') {
+              const userRejected = !approved && !this.stopRequested && this.cancelReason !== 'timeout' && this.cancelReason !== 'pause' && this.cancelReason !== 'takeover';
+              this.loginRejected = userRejected;
+            }
+            const held = task.status === 'PAUSED' || task.status === 'USER_CONTROL' || this.stopRequested || this.suppressRun || this.taskTimedOut();
+            await this.setStatus(held ? task.status : 'RUNNING');
+            decision(
+              approved
+                ? { approved: true, reason: '' }
+                : {
+                    approved: false,
+                    reason: this.stopRequested ? '작업이 중단되었습니다' : '사용자가 승인하지 않았습니다',
+                    invalidatedByTakeover: !this.stopRequested && this.cancelReason === 'takeover',
+                  },
+            );
+          })();
         },
       };
-      void this.setStatus('WAITING_APPROVAL', `승인 대기: ${subject.action} / 대상 ${subject.target}`);
-    });
+      await this.setStatus('WAITING_APPROVAL', `승인 대기: ${subject.action} / 대상 ${subject.target}`);
+      return decisionPromise;
+    })();
   }
 
   /**

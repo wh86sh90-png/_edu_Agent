@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { ApiToolCall, ApiTurn, ModelClient } from '../../api/types';
+import { ProviderHttpError, describeProviderError } from '../../core/errors';
+import type { M2LiveApiError } from '../liveReport';
+import { m2LiveApiErrorFromProvider } from '../liveReport';
 import { validateArgs } from '../../agent/schema';
 import { M2_BUDGET_LIMITS, M2_LIVE_MAX_OUTPUT_TOKENS } from '../budget';
 import type { M2AppBrowserRuntime } from '../browser/appRuntime';
@@ -66,6 +69,7 @@ interface TaskState {
   officialBefore: string;
   discarded: boolean;
   failureReason: string | null;
+  apiError: M2LiveApiError | null;
   needsBrowser: boolean;
 }
 
@@ -169,6 +173,7 @@ export class M2EducationAgentEngine {
         officialBefore: snapshotOfficialRecords(evidence.courseResults),
         discarded: false,
         failureReason: null,
+        apiError: null,
         needsBrowser: /찾아|검색|인정\s*과정|과정\s*찾|진도|학습방|수강\s*현황/.test(text),
       };
       await this.loop(generation);
@@ -338,12 +343,17 @@ export class M2EducationAgentEngine {
         task.modelCalls += 1;
         if (this.countsPaidCalls) task.paidCalls += 1;
         this.abort = new AbortController();
-        let completed: { text: string; toolCalls: ApiToolCall[] } | null = null;
+        let completed: { text: string; toolCalls: ApiToolCall[]; providerState: unknown } | null = null;
         let failure = '';
         try {
           completed = await this.readModel(turns);
         } catch (e) {
-          failure = e instanceof Error ? e.message : '모델 호출 실패';
+          if (e instanceof ProviderHttpError) {
+            task.apiError = m2LiveApiErrorFromProvider(e.normalized);
+            failure = describeProviderError(e.normalized);
+          } else {
+            failure = e instanceof Error ? e.message : '모델 호출 실패';
+          }
         }
         if (this.stopRequested || generation !== this.runGeneration) break;
         if (this.timedOut()) {
@@ -362,7 +372,7 @@ export class M2EducationAgentEngine {
           await this.finishByEvidence();
           return;
         }
-        turns.push({ role: 'assistant', text: completed.text, toolCalls: completed.toolCalls, providerState: null });
+        turns.push({ role: 'assistant', text: completed.text, toolCalls: completed.toolCalls, providerState: completed.providerState });
         for (const call of completed.toolCalls) {
           if (this.stopRequested || generation !== this.runGeneration) break;
           if (this.timedOut()) {
@@ -397,7 +407,7 @@ export class M2EducationAgentEngine {
     }
   }
 
-  private async readModel(turns: ApiTurn[]): Promise<{ text: string; toolCalls: ApiToolCall[] } | null> {
+  private async readModel(turns: ApiTurn[]): Promise<{ text: string; toolCalls: ApiToolCall[]; providerState: unknown } | null> {
     const remaining = this.remainingMs();
     if (remaining <= 0) throw new Error(TIMEOUT_REASON);
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -414,8 +424,8 @@ export class M2EducationAgentEngine {
     }
   }
 
-  private async consumeModel(turns: ApiTurn[]): Promise<{ text: string; toolCalls: ApiToolCall[] } | null> {
-    let completed: { text: string; toolCalls: ApiToolCall[] } | null = null;
+  private async consumeModel(turns: ApiTurn[]): Promise<{ text: string; toolCalls: ApiToolCall[]; providerState: unknown } | null> {
+    let completed: { text: string; toolCalls: ApiToolCall[]; providerState: unknown } | null = null;
     let failure = '';
     for await (const ev of this.client.stream({
       model: this.model,
@@ -425,8 +435,12 @@ export class M2EducationAgentEngine {
       signal: this.abort?.signal,
     })) {
       if (this.abort?.signal.aborted) break;
-      if (ev.type === 'completed') completed = { text: ev.text, toolCalls: ev.toolCalls };
-      else if (ev.type === 'failed') failure = ev.error.message;
+      if (ev.type === 'completed') completed = { text: ev.text, toolCalls: ev.toolCalls, providerState: ev.providerState };
+      else if (ev.type === 'failed') {
+        const active = this.current;
+        if (active) active.apiError = m2LiveApiErrorFromProvider(ev.error);
+        failure = describeProviderError(ev.error);
+      }
     }
     if (!completed && failure) throw new Error(failure);
     return completed;
@@ -500,6 +514,7 @@ export class M2EducationAgentEngine {
       status: 'FAILED',
       summary: reason,
       failureReason: reason,
+      apiError: task.apiError,
       evidence: null,
       modelCalls: task.modelCalls,
       toolCalls: task.toolCalls,
@@ -564,6 +579,7 @@ export class M2EducationAgentEngine {
       status: 'SUCCEEDED',
       summary: summarize(evidence),
       failureReason: null,
+      apiError: null,
       evidence,
       modelCalls: task.modelCalls,
       toolCalls: task.toolCalls,
@@ -582,6 +598,7 @@ export class M2EducationAgentEngine {
       status,
       summary: reason,
       failureReason: reason,
+      apiError: task.apiError,
       evidence: null,
       modelCalls: task.modelCalls,
       toolCalls: task.toolCalls,
@@ -601,6 +618,7 @@ function refused(request: string): EducationAgentAnswer {
     status: 'REFUSED',
     summary: `읽기 전용 범위를 벗어난 요청입니다: ${request}`,
     failureReason: '수강 신청, 학습 재생, 평가 조작은 하지 않습니다',
+    apiError: null,
     evidence: null,
     modelCalls: 0,
     toolCalls: 0,
@@ -615,6 +633,7 @@ function failedAnswer(task: TaskState | null, reason: string): EducationAgentAns
     status: 'FAILED',
     summary: reason,
     failureReason: reason,
+    apiError: task?.apiError ?? null,
     evidence: null,
     modelCalls: task?.modelCalls ?? 0,
     toolCalls: task?.toolCalls ?? 0,
@@ -629,6 +648,7 @@ function discardedAnswer(): EducationAgentAnswer {
     status: 'STOPPED',
     summary: '이전 작업 결과는 현재 세션에 남기지 않습니다',
     failureReason: '이전 작업 결과는 현재 세션에 남기지 않습니다',
+    apiError: null,
     evidence: null,
     modelCalls: 0,
     toolCalls: 0,
