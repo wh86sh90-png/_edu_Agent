@@ -72,6 +72,14 @@ describe('M2 LIVE 준비: 기본 앱 경로', () => {
       allowed: () => true,
       client: () => fake,
       model: M2_LIVE_MODEL,
+    }, undefined, {
+      platform: 'darwin',
+      env: {
+        AI_LAB_ALLOW_API: 'USER_APPROVED_COST:openai',
+        AI_LAB_ALLOW_M2_LIVE: 'USER_APPROVED_COST',
+        AI_LAB_ALLOW_M2_SCENARIO: 'USER_APPROVED_COST:L1',
+        AI_LAB_M2_LIVE_SCENARIO: 'L1',
+      },
     });
     const learner = await runtime.service.login(11, 'learner1', 'mock-learner-pass');
     const answer = await agent.ask(learner.sessionId, 11, '내 필수교육 어디까지 했나');

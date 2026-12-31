@@ -3,7 +3,7 @@ import type { EducationAgentAnswer, EducationAgentStatusView } from '../../../sh
 import type { M2AppBrowserRuntime } from '../browser/appRuntime';
 import type { EducationService } from '../service';
 import { M2_LIVE_MAX_OUTPUT_TOKENS } from '../budget';
-import { isFirstLiveScenario, scenarioLimits } from '../livePlan';
+import { assertM2PaidPath, isFirstLiveScenario, scenarioLimits } from '../livePlan';
 import { M2EducationAgentEngine } from './engine';
 import type { M2LiveModelBinding } from './live';
 import { M2EducationMockModel } from './mockModel';
@@ -18,6 +18,7 @@ export class M2EducationAgentRuntime {
     private readonly browser: M2AppBrowserRuntime,
     private readonly live?: M2LiveModelBinding,
     private readonly limits?: { maxModelCalls: number; maxToolCalls: number },
+    private readonly paidPath?: { env?: NodeJS.ProcessEnv; platform?: string },
   ) {}
 
   modelInputs(webContentsId: number): string[] {
@@ -91,6 +92,9 @@ export class M2EducationAgentRuntime {
         model: this.live.model,
         countsPaidCalls: true,
         maxOutputTokens: M2_LIVE_MAX_OUTPUT_TOKENS,
+        assertPaidReady: (modelCalls) => {
+          assertM2PaidPath({ modelCalls, env: this.paidPath?.env, platform: this.paidPath?.platform });
+        },
       });
       this.engines.set(webContentsId, engine);
       return engine;

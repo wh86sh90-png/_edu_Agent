@@ -73,7 +73,7 @@ describe('M2 LIVE 준비 게이트', () => {
       })) {
         fetches += 1;
       }
-    }).rejects.toThrow(/잠겨/);
+    }).rejects.toThrow(/잠겨|시나리오|게이트|승인|L1|MacBook/);
     expect(keyReads).toBe(0);
     expect(fetches).toBe(0);
     expect(existsSync(m2)).toBe(false);

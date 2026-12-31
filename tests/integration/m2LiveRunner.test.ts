@@ -69,11 +69,16 @@ describe('M2 LIVE 개별 실행 자동 시험', () => {
     expect(report.requests).toBe(0);
     expect(report.paidCalls).toBe(0);
     expect(report.gateClosedAfter).toBe(true);
+    expect(report.electronExited).toBe(true);
+    expect(report.m1BudgetUnchanged).toBe(true);
+    expect(report.m2BudgetAccumulated).toBe(false);
     expect(report.budgetDelta.matchesReport).toBe(true);
     expect(report.toolsUsed).toContain('read_own_status');
     expect(existsSync(join(dir, 'lab', M2_BUDGET_FILE))).toBe(false);
     expect(existsSync(join(outDir, 'L1-mock.json'))).toBe(true);
     expect(existsSync(join(outDir, 'L1-mock.md'))).toBe(true);
+    expect(existsSync(join(outDir, 'ledger-mock.json'))).toBe(true);
+    expect(existsSync(join(outDir, 'ledger-live.json'))).toBe(false);
     const json = readFileSync(join(outDir, 'L1-mock.json'), 'utf8');
     expect(json).not.toMatch(/sk-/);
     expect(json).not.toContain('mock-learner-pass');
@@ -83,8 +88,10 @@ describe('M2 LIVE 개별 실행 자동 시험', () => {
     const outDir = join(dir, 'out');
     await runM2LiveScenario({ live: false, scenario: 'L1', workDir: dir, outDir });
     await expect(runM2LiveScenario({ live: false, scenario: 'L1', workDir: dir, outDir })).rejects.toThrow(/다시 실행하지/);
-    writeFileSync(join(outDir, 'ledger.json'), JSON.stringify({ running: 'L2', done: ['L1'] }));
+    writeFileSync(join(outDir, 'ledger-mock.json'), JSON.stringify({ running: 'L2', done: ['L1'] }));
     await expect(runM2LiveScenario({ live: false, scenario: 'L2', workDir: dir, outDir })).rejects.toThrow(/이미 실행 중/);
+    expect(existsSync(join(outDir, 'L1-mock-refused.json'))).toBe(true);
+    expect(existsSync(join(outDir, 'L2-mock-refused.json'))).toBe(true);
   });
 
   it('L5 이후와 리눅스 LIVE 는 호출 전에 거부한다', async () => {
@@ -105,6 +112,8 @@ describe('M2 LIVE 개별 실행 자동 시험', () => {
       },
     })).rejects.toThrow(/MacBook/);
     expect(existsSync(join(dir, 'lab', M2_BUDGET_FILE))).toBe(false);
+    expect(existsSync(join(dir, 'out', 'L5-mock-refused.json'))).toBe(true);
+    expect(existsSync(join(dir, 'out-live', 'L1-live-refused.json'))).toBe(true);
   });
 
   it('L1 상한 4회에 닿으면 다섯 번째 모델 호출을 거부한다', async () => {

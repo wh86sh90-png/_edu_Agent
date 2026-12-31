@@ -1,0 +1,99 @@
+// CI와 로컬에서 사용자 스크립트 경로를 검증한다. 실제 OpenAI와 실제 기관은 쓰지 않는다.
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const ROOT = join(new URL('.', import.meta.url).pathname, '..');
+if (!existsSync(join(ROOT, 'out', 'main', 'index.js'))) {
+  console.error('먼저 npm run build 를 실행하세요');
+  process.exit(1);
+}
+
+function run(args, env = {}) {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [join(ROOT, 'scripts', 'm2-live-integration.mjs'), ...args], {
+      cwd: ROOT,
+      env: { ...process.env, AI_LAB_ALLOW_API: '', AI_LAB_ALLOW_M2_LIVE: '', AI_LAB_ALLOW_M2_SCENARIO: '', ...env },
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => { stdout += chunk; });
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    child.on('exit', (status) => resolve({ status, stdout, stderr }));
+  });
+}
+
+const mockOut = mkdtempSync(join(tmpdir(), 'm2-script-mock-'));
+for (const scenario of ['L1', 'L2', 'L3', 'L4']) {
+  const result = await run([`--scenario=${scenario}`, `--out=${mockOut}`]);
+  if (result.status !== 0) {
+    console.error(result.stdout, result.stderr);
+    throw new Error(`MOCK ${scenario} 스크립트 실행이 실패했습니다`);
+  }
+  const report = JSON.parse(readFileSync(join(mockOut, `${scenario}-mock.json`), 'utf8'));
+  if (report.verdict !== 'PASS' || report.requests !== 0 || report.paidCalls !== 0) {
+    throw new Error(`MOCK ${scenario} 판정 또는 유료 요청이 올바르지 않습니다`);
+  }
+  if (report.electronExited !== true || report.gateClosedAfter !== true) {
+    throw new Error(`MOCK ${scenario} 종료 확인이 빠졌습니다`);
+  }
+}
+
+const liveRefuse = await run(['--live', '--scenario=L1', `--out=${mkdtempSync(join(tmpdir(), 'm2-script-live-refuse-'))}`]);
+if (liveRefuse.status === 0) throw new Error('리눅스 LIVE 가 거부되지 않았습니다');
+if (!`${liveRefuse.stderr}${liveRefuse.stdout}`.includes('MacBook')) {
+  throw new Error(`리눅스 LIVE 거부 사유가 다릅니다: ${liveRefuse.stderr}`);
+}
+
+let requests = 0;
+const server = createServer((req, res) => {
+  const key = String(req.headers.authorization ?? '').replace(/^Bearer /, '');
+  if (key !== 'mock-key-000000000000000000') {
+    res.writeHead(401);
+    res.end('{}');
+    return;
+  }
+  let raw = '';
+  req.on('data', (chunk) => { raw += chunk; });
+  req.on('end', () => {
+    requests += 1;
+    const usage = { input_tokens: 40, output_tokens: 10 };
+    const needTool = !raw.includes('function_call_output');
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    if (needTool) {
+      const item = { type: 'function_call', id: 'fc_1', call_id: `call_${requests}`, name: 'read_own_status', arguments: '{}' };
+      res.end(`data: ${JSON.stringify({ type: 'response.output_item.done', item })}\n\ndata: ${JSON.stringify({ type: 'response.completed', response: { output: [item], usage } })}\n\n`);
+      return;
+    }
+    const text = '현황을 확인했습니다';
+    res.end(`data: ${JSON.stringify({ type: 'response.output_text.delta', delta: text })}\n\ndata: ${JSON.stringify({ type: 'response.completed', response: { output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }], usage } })}\n\n`);
+  });
+});
+
+await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+const port = server.address().port;
+const settleOut = mkdtempSync(join(tmpdir(), 'm2-script-settle-'));
+const settled = await run(
+  ['--live', '--scenario=L1', `--out=${settleOut}`, `--test-mock-openai=http://127.0.0.1:${port}/v1`],
+  {
+    AI_LAB_ALLOW_API: 'USER_APPROVED_COST:openai',
+    AI_LAB_ALLOW_M2_LIVE: 'USER_APPROVED_COST',
+    AI_LAB_ALLOW_M2_SCENARIO: 'USER_APPROVED_COST:L1',
+  },
+);
+server.close();
+if (settled.status !== 0) {
+  console.error(settled.stdout, settled.stderr);
+  throw new Error('모의 응답 정산 스크립트가 실패했습니다');
+}
+const liveReport = JSON.parse(readFileSync(join(settleOut, 'L1-live.json'), 'utf8'));
+if (liveReport.verdict !== 'PASS' || liveReport.requests < 1 || liveReport.costUsd <= 0 || liveReport.m2BudgetAccumulated !== true) {
+  throw new Error('모의 응답 정산 또는 PASS 판정이 올바르지 않습니다');
+}
+if (liveReport.electronExited !== true || liveReport.gateClosedAfter !== true || liveReport.m1BudgetUnchanged !== true) {
+  throw new Error('모의 응답 실행의 종료·게이트·M1 확인이 빠졌습니다');
+}
+if (requests < 1) throw new Error('모의 서버가 요청을 받지 않았습니다');
+console.log('M2 LIVE 스크립트 경로 검증 통과');

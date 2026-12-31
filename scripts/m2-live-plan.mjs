@@ -29,7 +29,48 @@ export function parseArgs(argv) {
       ? argv[scenarioIdx + 1]
       : '';
   const outEq = argv.find((a) => a.startsWith('--out='));
-  return { live, scenario, outDir: outEq ? outEq.slice('--out='.length) : '' };
+  const mockEq = argv.find((a) => a.startsWith('--test-mock-openai='));
+  return {
+    live,
+    scenario,
+    outDir: outEq ? outEq.slice('--out='.length) : '',
+    testMockOpenAi: mockEq ? mockEq.slice('--test-mock-openai='.length) : '',
+  };
+}
+
+export function ledgerName(mode) {
+  return mode === 'live' ? 'ledger-live.json' : 'ledger-mock.json';
+}
+
+export function assertTestMockOpenAi(url) {
+  if (!url) return '';
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error('시험용 모의 OpenAI 주소가 올바르지 않습니다.');
+  }
+  if (parsed.protocol !== 'http:' || parsed.hostname !== '127.0.0.1' || !/^\/v1\/?$/.test(parsed.pathname)) {
+    throw new Error('시험용 모의 OpenAI 는 http://127.0.0.1 만 허용합니다.');
+  }
+  return url.replace(/\/$/, '');
+}
+
+export async function probePaidPathClosed() {
+  const { mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { createServer } = await import('vite');
+  const root = new URL('..', import.meta.url).pathname;
+  const server = await createServer({ root, server: { middlewareMode: true }, appType: 'custom' });
+  try {
+    const live = await server.ssrLoadModule('/src/main/m2/agent/live.ts');
+    const budget = await server.ssrLoadModule('/src/main/m2/budget.ts');
+    const dir = mkdtempSync(join(tmpdir(), 'm2-gate-probe-'));
+    return await live.probeM2PaidPathClosed(budget.createM2Budget(join(dir, 'probe-budget.json')));
+  } finally {
+    await server.close();
+  }
 }
 
 export function assertSingleScenario(scenario) {

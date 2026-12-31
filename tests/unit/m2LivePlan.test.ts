@@ -92,7 +92,10 @@ describe('M2 LIVE 시나리오 계획', () => {
       toolsUsed: ['read_own_status'],
       evidenceSummary: '확인 sk-secretvalue99 mock-learner-pass',
       failureReason: null,
+      electronExited: true,
       gateClosedAfter: true,
+      m1BudgetUnchanged: true,
+      m2BudgetAccumulated: false,
       budgetDelta: {
         requestsBefore: 0, requestsAfter: 0, requestDelta: 0,
         costBefore: 0, costAfter: 0, costDelta: 0,
@@ -129,7 +132,7 @@ describe('M2 LIVE 시나리오 계획', () => {
       })) {
         /* 닫힌 게이트는 이벤트를 만들지 않는다 */
       }
-    }).rejects.toThrow(/잠겨/);
+    }).rejects.toThrow(/잠겨|시나리오|게이트|승인|L1|MacBook/);
     expect(keyReads).toBe(0);
     expect(existsSync(m2)).toBe(false);
     expect(isM2PaidCallAllowed()).toBe(false);

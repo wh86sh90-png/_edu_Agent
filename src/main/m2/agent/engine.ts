@@ -30,6 +30,8 @@ export interface EducationAgentModelOptions {
   model?: string;
   countsPaidCalls?: boolean;
   maxOutputTokens?: number;
+  /** 유료 모델 호출 직전에 게이트·시나리오 승인·상한을 다시 확인한다. */
+  assertPaidReady?: (modelCalls: number) => void;
 }
 
 const SYSTEM_RULES = [
@@ -77,6 +79,7 @@ export class M2EducationAgentEngine {
   private readonly model: string;
   private readonly countsPaidCalls: boolean;
   private readonly maxOutputTokens: number;
+  private readonly assertPaidReady: ((modelCalls: number) => void) | undefined;
   private current: TaskState | null = null;
   private lastAnswer: EducationAgentAnswer | null = null;
   private running = false;
@@ -103,6 +106,7 @@ export class M2EducationAgentEngine {
     this.model = modelOptions?.model ?? 'm2-education-mock';
     this.countsPaidCalls = modelOptions?.countsPaidCalls === true;
     this.maxOutputTokens = modelOptions?.maxOutputTokens ?? (this.countsPaidCalls ? M2_LIVE_MAX_OUTPUT_TOKENS : 400);
+    this.assertPaidReady = modelOptions?.assertPaidReady;
     for (const tool of buildEduTools()) this.tools.set(tool.name, tool);
   }
 
@@ -330,6 +334,7 @@ export class M2EducationAgentEngine {
           await this.finish('BUDGET_EXHAUSTED', `시나리오 모델 호출 상한(${this.limits.maxModelCalls}회)에 도달했습니다`);
           return;
         }
+        if (this.countsPaidCalls) this.assertPaidReady?.(task.modelCalls);
         task.modelCalls += 1;
         if (this.countsPaidCalls) task.paidCalls += 1;
         this.abort = new AbortController();

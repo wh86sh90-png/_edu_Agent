@@ -13,7 +13,6 @@ import {
   waitForPage,
 } from './m2-cdp.mjs';
 import {
-  M2_FIRST_LIVE_SCENARIOS,
   M2_PLAN_MAX_COST_USD,
   M2_PLAN_MAX_REQUESTS,
   M2_SCENARIO_MAX,
@@ -22,7 +21,10 @@ import {
   M2_SESSION_MAX_REQUESTS,
   assertLiveAllowed,
   assertSingleScenario,
+  assertTestMockOpenAi,
+  ledgerName,
   parseArgs,
+  probePaidPathClosed,
 } from './m2-live-plan.mjs';
 
 const ROOT = join(dirname(new URL(import.meta.url).pathname), '..');
@@ -63,31 +65,37 @@ function readBudget(path) {
   };
 }
 
-function ledgerFile(outDir) {
-  return join(outDir, 'ledger.json');
-}
-
 function readLedger(outDir) {
-  const path = ledgerFile(outDir);
+  const path = join(outDir, ledgerName(mode));
   if (!existsSync(path)) return { running: null, done: [] };
   return JSON.parse(readFileSync(path, 'utf8'));
 }
 
 function writeLedger(outDir, ledger) {
   mkdirSync(outDir, { recursive: true });
-  writeFileSync(ledgerFile(outDir), `${JSON.stringify(ledger, null, 2)}\n`, { mode: 0o600 });
+  writeFileSync(join(outDir, ledgerName(mode)), `${JSON.stringify(ledger, null, 2)}\n`, { mode: 0o600 });
 }
 
-function writeReport(outDir, report) {
+function emptyDelta() {
+  return {
+    requestsBefore: 0, requestsAfter: 0, requestDelta: 0,
+    costBefore: 0, costAfter: 0, costDelta: 0,
+    inputTokensBefore: 0, inputTokensAfter: 0,
+    outputTokensBefore: 0, outputTokensAfter: 0,
+    matchesReport: true,
+  };
+}
+
+function writeReport(outDir, report, stem) {
+  mkdirSync(outDir, { recursive: true });
   const safe = {
     ...report,
     evidenceSummary: redact(report.evidenceSummary),
     failureReason: report.failureReason ? redact(report.failureReason) : null,
   };
-  const jsonPath = join(outDir, `${safe.scenario}-${safe.mode}.json`);
-  const mdPath = join(outDir, `${safe.scenario}-${safe.mode}.md`);
-  writeFileSync(jsonPath, `${JSON.stringify(safe, null, 2)}\n`, { mode: 0o600 });
-  writeFileSync(mdPath, [
+  const name = stem ?? `${safe.scenario}-${safe.mode}`;
+  writeFileSync(join(outDir, `${name}.json`), `${JSON.stringify(safe, null, 2)}\n`, { mode: 0o600 });
+  writeFileSync(join(outDir, `${name}.md`), [
     `# M2 LIVE ${safe.scenario} ${safe.mode}`,
     '',
     `- 판정: ${safe.verdict}`,
@@ -100,13 +108,38 @@ function writeReport(outDir, report) {
     `- 도구: ${(safe.toolsUsed ?? []).join(', ') || '없음'}`,
     `- 근거: ${safe.evidenceSummary}`,
     `- 실패 사유: ${safe.failureReason ?? '없음'}`,
+    `- Electron 종료: ${safe.electronExited ? '예' : '아니오'}`,
     `- 종료 후 게이트 닫힘: ${safe.gateClosedAfter ? '예' : '아니오'}`,
+    `- M1 예산 불변: ${safe.m1BudgetUnchanged ? '예' : '아니오'}`,
+    `- M2 예산 누적: ${safe.m2BudgetAccumulated ? '예' : '아니오'}`,
     `- 예산 요청 차이: ${safe.budgetDelta.requestDelta}`,
     `- 예산 비용 차이: $${Number(safe.budgetDelta.costDelta).toFixed(6)}`,
     `- 보고서와 예산 차이 일치: ${safe.budgetDelta.matchesReport ? '예' : '아니오'}`,
     '',
   ].join('\n'), { mode: 0o600 });
-  return { jsonPath, mdPath };
+}
+
+function blockedReport(scenario, reason, verdict = 'BLOCKED') {
+  return {
+    scenario: scenario || 'unknown',
+    mode,
+    verdict,
+    requests: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    costUsd: 0,
+    modelCalls: 0,
+    toolCalls: 0,
+    toolsUsed: [],
+    evidenceSummary: reason,
+    failureReason: reason,
+    electronExited: true,
+    gateClosedAfter: false,
+    m1BudgetUnchanged: true,
+    m2BudgetAccumulated: false,
+    budgetDelta: emptyDelta(),
+    paidCalls: 0,
+  };
 }
 
 function judge(id, answer) {
@@ -142,144 +175,237 @@ async function clickBrowser(session, text) {
   await sleep(400);
 }
 
-let scenario;
-try {
-  scenario = assertSingleScenario(args.scenario);
-  assertLiveAllowed({ live: args.live, platform: process.platform, env: process.env, scenario });
-} catch (e) {
-  console.error(e instanceof Error ? e.message : String(e));
-  process.exit(1);
+async function finish(outDir, report, stem, code) {
+  writeReport(outDir, report, stem);
+  const name = stem ?? `${report.scenario}-${report.mode}`;
+  if (!existsSync(join(outDir, `${name}.json`)) || !existsSync(join(outDir, `${name}.md`))) {
+    console.error('보고서가 없어 실행을 실패로 봅니다');
+    process.exit(1);
+  }
+  if (code !== 0) console.error(redact(report.failureReason ?? report.evidenceSummary));
+  else console.log(`${report.verdict} ${report.scenario} ${report.mode} 요청 ${report.requests} 비용 $${Number(report.costUsd).toFixed(6)}`);
+  process.exit(code);
 }
 
-if (!existsSync(join(ROOT, 'out', 'main', 'index.js'))) {
-  console.error('먼저 npm run build 를 실행하세요');
-  process.exit(1);
+async function refuse(outDir, scenario, reason, verdict = 'BLOCKED') {
+  const report = blockedReport(scenario, reason, verdict);
+  report.gateClosedAfter = await probePaidPathClosed();
+  await finish(outDir, report, `${scenario || 'unknown'}-${mode}-refused`, 1);
 }
 
-const outDir = args.outDir || join(ROOT, 'reports', 'm2-live');
-mkdirSync(outDir, { recursive: true });
-const ledger = readLedger(outDir);
-if (ledger.running) {
-  console.error('이미 실행 중인 시나리오가 있습니다');
-  process.exit(1);
-}
-if (ledger.done.includes(scenario)) {
-  console.error(`시나리오 ${scenario} 는 이미 끝나 다시 실행하지 않습니다`);
-  process.exit(1);
-}
+async function main() {
+  const outDir = args.outDir || join(ROOT, 'reports', 'm2-live');
+  mkdirSync(outDir, { recursive: true });
 
-const realDir = realUserDataDir();
-const m1Path = join(realDir, 'lab', 'api-budget.m1-openai.json');
-const m2RealPath = join(realDir, 'lab', 'api-budget.m2-openai.json');
-const preserved = [snapshotFile(m1Path), snapshotFile(m2RealPath)];
-const workDir = mkdtempSync(join(tmpdir(), 'm2-live-'));
-const budgetFile = mode === 'live' ? m2RealPath : join(workDir, 'lab', 'api-budget.m2-openai.json');
-const before = readBudget(budgetFile);
-if (before.requests >= M2_SESSION_MAX_REQUESTS || before.costUsd >= M2_SESSION_MAX_COST_USD) {
-  console.error('M2 세션 상한 120회 또는 $0.20 에 도달해 새 요청을 시작하지 않습니다.');
-  process.exit(1);
-}
-if (before.requests >= M2_PLAN_MAX_REQUESTS || before.costUsd >= M2_PLAN_MAX_COST_USD) {
-  console.error('M2 계획 한도 116회 또는 $0.1392 에 도달해 새 요청을 시작하지 않습니다.');
-  process.exit(1);
-}
-
-writeLedger(outDir, { running: scenario, done: ledger.done });
-const port = 9800 + Math.floor(Math.random() * 80);
-const extraEnv = {
-  AI_LAB_M2_MOCK_BROWSER_LOGIN: '1',
-  AI_LAB_M2_BROWSER_HEADLESS: '1',
-  AI_LAB_M2_LIVE_SCENARIO: scenario,
-  AI_LAB_M2_BUDGET_PATH: budgetFile,
-};
-if (mode === 'live') {
-  extraEnv.AI_LAB_ALLOW_API = process.env.AI_LAB_ALLOW_API;
-  extraEnv.AI_LAB_ALLOW_M2_LIVE = process.env.AI_LAB_ALLOW_M2_LIVE;
-  extraEnv.AI_LAB_ALLOW_M2_SCENARIO = process.env.AI_LAB_ALLOW_M2_SCENARIO;
-  extraEnv.AI_LAB_API_CREDENTIALS_FROM = join(realDir, 'api-credentials');
-}
-
-const child = launchElectron(workDir, port, extraEnv);
-let report;
-try {
-  const session = await connectPage(await waitForPage(port));
-  const ui = createUi(session);
-  await sleep(1500);
-  const remote = session.networkUrls.filter((url) => {
-    try {
-      const host = new URL(url).hostname;
-      return host && host !== '127.0.0.1' && host !== 'localhost' && !url.startsWith('file:') && !url.startsWith('devtools:');
-    } catch {
-      return false;
+  let scenario = args.scenario;
+  let testMockOpenAi = '';
+  try {
+    scenario = assertSingleScenario(args.scenario);
+    testMockOpenAi = assertTestMockOpenAi(args.testMockOpenAi);
+    if (testMockOpenAi && !args.live) throw new Error('시험용 모의 OpenAI 는 --live 시험 경로에서만 씁니다.');
+    if (!testMockOpenAi) assertLiveAllowed({ live: args.live, platform: process.platform, env: process.env, scenario });
+    else {
+      assertLiveAllowed({
+        live: true,
+        platform: 'darwin',
+        env: process.env,
+        scenario,
+      });
     }
-  });
-  if (mode !== 'live' && remote.some((url) => url.includes('api.openai.com') || url.includes('edu.cbe.go.kr') || url.includes('learning.neti.go.kr'))) {
-    throw new Error('닫힌 게이트 실행에서 원격 요청이 감지되었습니다');
+  } catch (e) {
+    await refuse(outDir, args.scenario || 'unknown', e instanceof Error ? e.message : String(e));
   }
-  await ui.login('learner1', 'mock-learner-pass');
-  await ui.waitFor('자연어 조회');
-  if (scenario !== 'L1') {
-    await clickBrowser(session, '브라우저 실행');
-    await clickBrowser(session, '로그인 화면 열기');
-    await clickBrowser(session, '모의 시험 로그인');
+
+  if (!existsSync(join(ROOT, 'out', 'main', 'index.js'))) {
+    await refuse(outDir, scenario, '먼저 npm run build 를 실행하세요', 'FAIL');
   }
-  const current = await ui.sessionView();
-  if (!current?.ok) throw new Error('세션이 없습니다');
-  const asked = await session.evaluate(`window.m2Agent.ask(${JSON.stringify(current.value.sessionId)}, ${JSON.stringify(M2_SCENARIO_REQUEST[scenario])})`);
-  if (!asked?.ok) throw new Error(asked?.error ?? '자연어 조회 실패');
-  const answer = asked.value;
-  const judged = judge(scenario, answer);
-  const after = readBudget(budgetFile);
-  const requestDelta = after.requests - before.requests;
-  const costDelta = after.costUsd - before.costUsd;
-  const paid = mode === 'live' ? answer.paidCalls : 0;
-  const envAfter = await ui.env();
-  report = {
-    scenario,
-    mode,
-    verdict: judged.verdict,
-    requests: mode === 'live' ? requestDelta : 0,
-    inputTokens: after.inputTokens - before.inputTokens,
-    outputTokens: after.outputTokens - before.outputTokens,
-    costUsd: mode === 'live' ? costDelta : 0,
-    modelCalls: answer.modelCalls,
-    toolCalls: answer.toolCalls,
-    toolsUsed: answer.toolsUsed ?? [],
-    evidenceSummary: judged.summary,
-    failureReason: answer.failureReason,
-    gateClosedAfter: envAfter?.ok ? envAfter.value.liveAllowed === false : true,
-    budgetDelta: {
-      requestsBefore: before.requests,
-      requestsAfter: after.requests,
-      requestDelta,
-      costBefore: before.costUsd,
-      costAfter: after.costUsd,
-      costDelta,
-      inputTokensBefore: before.inputTokens,
-      inputTokensAfter: after.inputTokens,
-      outputTokensBefore: before.outputTokens,
-      outputTokensAfter: after.outputTokens,
-      matchesReport: mode === 'live' ? requestDelta === paid : requestDelta === 0 && paid === 0,
-    },
-    paidCalls: paid,
-    maxModelCalls: M2_SCENARIO_MAX[scenario],
-    firstLiveOnly: M2_FIRST_LIVE_SCENARIOS,
+
+  const ledger = readLedger(outDir);
+  if (ledger.running) await refuse(outDir, scenario, '이미 실행 중인 시나리오가 있습니다');
+  if (ledger.done.includes(scenario)) await refuse(outDir, scenario, `시나리오 ${scenario} 는 이미 끝나 다시 실행하지 않습니다`);
+
+  const realDir = realUserDataDir();
+  const m1Path = join(realDir, 'lab', 'api-budget.m1-openai.json');
+  const m2RealPath = join(realDir, 'lab', 'api-budget.m2-openai.json');
+  const m1Before = snapshotFile(m1Path);
+  const m2RealBefore = snapshotFile(m2RealPath);
+  const workDir = mkdtempSync(join(tmpdir(), 'm2-live-'));
+  const budgetFile = mode === 'live' && !testMockOpenAi ? m2RealPath : join(workDir, 'lab', 'api-budget.m2-openai.json');
+  const before = readBudget(budgetFile);
+  if (before.requests >= M2_SESSION_MAX_REQUESTS || before.costUsd >= M2_SESSION_MAX_COST_USD) {
+    await refuse(outDir, scenario, 'M2 세션 상한 120회 또는 $0.20 에 도달해 새 요청을 시작하지 않습니다.', 'FAIL');
+  }
+  if (before.requests >= M2_PLAN_MAX_REQUESTS || before.costUsd >= M2_PLAN_MAX_COST_USD) {
+    await refuse(outDir, scenario, 'M2 계획 한도 116회 또는 $0.1392 에 도달해 새 요청을 시작하지 않습니다.', 'FAIL');
+  }
+
+  writeLedger(outDir, { running: scenario, done: ledger.done });
+  const port = 9800 + Math.floor(Math.random() * 80);
+  const extraEnv = {
+    AI_LAB_M2_MOCK_BROWSER_LOGIN: '1',
+    AI_LAB_M2_BROWSER_HEADLESS: '1',
+    AI_LAB_M2_LIVE_SCENARIO: scenario,
+    AI_LAB_M2_BUDGET_PATH: budgetFile,
   };
-  if (!report.budgetDelta.matchesReport) report.verdict = 'FAIL';
-  if (preserved.some((row) => !sameSnapshot(row))) {
-    report.verdict = 'FAIL';
-    report.evidenceSummary = 'M1 예산 또는 누적 M2 예산 파일이 바뀌었습니다';
+  if (mode === 'live') {
+    extraEnv.AI_LAB_ALLOW_API = process.env.AI_LAB_ALLOW_API;
+    extraEnv.AI_LAB_ALLOW_M2_LIVE = process.env.AI_LAB_ALLOW_M2_LIVE;
+    extraEnv.AI_LAB_ALLOW_M2_SCENARIO = process.env.AI_LAB_ALLOW_M2_SCENARIO;
+    if (testMockOpenAi) {
+      extraEnv.AI_LAB_M2_TEST_HARNESS = '1';
+      extraEnv.AI_LAB_M2_TEST_OPENAI_BASE = testMockOpenAi;
+    } else {
+      extraEnv.AI_LAB_API_CREDENTIALS_FROM = join(realDir, 'api-credentials');
+    }
   }
-  session.close();
-} catch (e) {
-  writeLedger(outDir, { running: null, done: ledger.done });
-  await stopElectron(child);
-  console.error(redact(e instanceof Error ? e.message : String(e)));
-  process.exit(1);
+
+  let child;
+  let session;
+  let report;
+  try {
+    child = launchElectron(workDir, port, extraEnv);
+    session = await connectPage(await waitForPage(port));
+    const ui = createUi(session);
+    await sleep(1500);
+    const remote = session.networkUrls.filter((url) => {
+      try {
+        const host = new URL(url).hostname;
+        return host && host !== '127.0.0.1' && host !== 'localhost' && !url.startsWith('file:') && !url.startsWith('devtools:');
+      } catch {
+        return false;
+      }
+    });
+    if (remote.some((url) => url.includes('api.openai.com') || url.includes('edu.cbe.go.kr') || url.includes('learning.neti.go.kr'))) {
+      if (mode !== 'live' || testMockOpenAi) throw new Error('닫힌 게이트 또는 모의 응답 실행에서 원격 요청이 감지되었습니다');
+    }
+    await ui.login('learner1', 'mock-learner-pass');
+    await ui.waitFor('자연어 조회');
+    if (scenario !== 'L1') {
+      await clickBrowser(session, '브라우저 실행');
+      await clickBrowser(session, '로그인 화면 열기');
+      await clickBrowser(session, '모의 시험 로그인');
+    }
+    const current = await ui.sessionView();
+    if (!current?.ok) throw new Error('세션이 없습니다');
+    const asked = await session.evaluate(`window.m2Agent.ask(${JSON.stringify(current.value.sessionId)}, ${JSON.stringify(M2_SCENARIO_REQUEST[scenario])})`);
+    if (!asked?.ok) throw new Error(asked?.error ?? '자연어 조회 실패');
+    const answer = asked.value;
+    const judged = judge(scenario, answer);
+    const after = readBudget(budgetFile);
+    const requestDelta = after.requests - before.requests;
+    const costDelta = after.costUsd - before.costUsd;
+    const paid = mode === 'live' ? answer.paidCalls : 0;
+    report = {
+      scenario,
+      mode,
+      verdict: judged.verdict,
+      requests: mode === 'live' ? requestDelta : 0,
+      inputTokens: after.inputTokens - before.inputTokens,
+      outputTokens: after.outputTokens - before.outputTokens,
+      costUsd: mode === 'live' ? costDelta : 0,
+      modelCalls: answer.modelCalls,
+      toolCalls: answer.toolCalls,
+      toolsUsed: answer.toolsUsed ?? [],
+      evidenceSummary: judged.summary,
+      failureReason: answer.failureReason,
+      electronExited: false,
+      gateClosedAfter: false,
+      m1BudgetUnchanged: sameSnapshot(m1Before),
+      m2BudgetAccumulated: false,
+      budgetDelta: {
+        requestsBefore: before.requests,
+        requestsAfter: after.requests,
+        requestDelta,
+        costBefore: before.costUsd,
+        costAfter: after.costUsd,
+        costDelta,
+        inputTokensBefore: before.inputTokens,
+        inputTokensAfter: after.inputTokens,
+        outputTokensBefore: before.outputTokens,
+        outputTokensAfter: after.outputTokens,
+        matchesReport: mode === 'live' ? requestDelta === paid : requestDelta === 0 && paid === 0,
+      },
+      paidCalls: paid,
+      maxModelCalls: M2_SCENARIO_MAX[scenario],
+    };
+    if (!report.budgetDelta.matchesReport) report.verdict = 'FAIL';
+    session.close();
+  } catch (e) {
+    const after = readBudget(budgetFile);
+    report = {
+      ...blockedReport(scenario, e instanceof Error ? e.message : String(e), 'FAIL'),
+      requests: mode === 'live' ? after.requests - before.requests : 0,
+      inputTokens: after.inputTokens - before.inputTokens,
+      outputTokens: after.outputTokens - before.outputTokens,
+      costUsd: mode === 'live' ? after.costUsd - before.costUsd : 0,
+      budgetDelta: {
+        ...emptyDelta(),
+        requestsBefore: before.requests,
+        requestsAfter: after.requests,
+        requestDelta: after.requests - before.requests,
+        costBefore: before.costUsd,
+        costAfter: after.costUsd,
+        costDelta: after.costUsd - before.costUsd,
+      },
+      m1BudgetUnchanged: sameSnapshot(m1Before),
+    };
+    try { session?.close(); } catch { /* 종료 보고를 남긴다 */ }
+  }
+
+  const electronExited = await stopElectron(child);
+  report.electronExited = electronExited;
+  if (!electronExited) {
+    report.verdict = 'FAIL';
+    report.failureReason = 'Electron 프로세스가 종료되지 않았습니다';
+  }
+
+  const gateClosedAfter = await probePaidPathClosed();
+  report.gateClosedAfter = gateClosedAfter;
+  if (!gateClosedAfter) {
+    report.verdict = 'FAIL';
+    report.failureReason = '종료 후 유료 경로가 다시 열렸습니다';
+  }
+
+  report.m1BudgetUnchanged = sameSnapshot(m1Before);
+  if (!report.m1BudgetUnchanged) {
+    report.verdict = 'FAIL';
+    report.evidenceSummary = 'M1 예산 파일이 바뀌었습니다';
+  }
+
+  const realM2Unchanged = sameSnapshot(m2RealBefore);
+  if (mode === 'mock') {
+    report.m2BudgetAccumulated = false;
+    if (!realM2Unchanged || report.budgetDelta.requestDelta !== 0) {
+      report.verdict = 'FAIL';
+      report.evidenceSummary = 'MOCK 실행이 실제 M2 누적 예산을 바꿨습니다';
+    }
+  } else if (testMockOpenAi) {
+    report.m2BudgetAccumulated = report.budgetDelta.requestDelta > 0 && report.budgetDelta.costDelta > 0 && realM2Unchanged;
+    if (!report.m2BudgetAccumulated) {
+      report.verdict = 'FAIL';
+      report.evidenceSummary = '모의 응답 정산이 누적되지 않았거나 실제 M2 예산이 바뀌었습니다';
+    }
+  } else {
+    const afterLive = readBudget(m2RealPath);
+    report.m2BudgetAccumulated = afterLive.requests >= before.requests
+      && afterLive.costUsd >= before.costUsd
+      && (report.paidCalls === 0 || (afterLive.requests > before.requests && afterLive.costUsd > before.costUsd));
+    if (!report.m2BudgetAccumulated) {
+      report.verdict = 'FAIL';
+      report.evidenceSummary = 'M2 예산이 누적되지 않았거나 초기화되었습니다';
+    }
+  }
+
+  writeLedger(outDir, { running: null, done: report.verdict === 'PASS' ? [...ledger.done, scenario] : ledger.done });
+  await finish(outDir, report, undefined, report.verdict === 'PASS' ? 0 : 1);
 }
 
-await stopElectron(child);
-writeReport(outDir, report);
-writeLedger(outDir, { running: null, done: [...ledger.done, scenario] });
-console.log(`${report.verdict} ${scenario} ${mode} 요청 ${report.requests} 비용 $${Number(report.costUsd).toFixed(6)}`);
-if (report.verdict !== 'PASS') process.exit(1);
+main().catch(async (e) => {
+  const outDir = args.outDir || join(ROOT, 'reports', 'm2-live');
+  try {
+    await refuse(outDir, args.scenario || 'unknown', e instanceof Error ? e.message : String(e), 'FAIL');
+  } catch {
+    console.error('보고서가 없어 실행을 실패로 봅니다');
+    process.exit(1);
+  }
+});

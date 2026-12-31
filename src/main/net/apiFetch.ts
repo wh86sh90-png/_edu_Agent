@@ -17,6 +17,8 @@ export interface ApiFetchOptions {
   /** 추론 요청의 최악 비용(마이크로달러). 가격을 모르거나 입력이 너무 크면 오류를 던진다. */
   worstCaseMicroUsd: (body: string) => number;
   fetchImpl?: FetchLike;
+  /** M2 유료 경로는 루프백 모의 서버에도 게이트를 적용한다. 기본값은 기존 연결을 유지한다. */
+  enforceGateOnLoopback?: boolean;
 }
 
 /**
@@ -36,6 +38,8 @@ export function createApiFetch(opts: ApiFetchOptions): FetchLike {
         throw new NetworkPolicyError(`허용 목록 밖 호스트 요청 차단: ${url.hostname}`);
       }
       if (!opts.isOpen()) throw new ApiGateClosedError(opts.vendor);
+    } else if (opts.enforceGateOnLoopback && !opts.isOpen()) {
+      throw new ApiGateClosedError(opts.vendor);
     }
     const kind = opts.classify(method, url.pathname.replace(/\/{2,}/g, '/'));
     if (kind === 'deny') throw new NetworkPolicyError(`분류표에 없는 요청 차단: ${method} ${url.pathname}`);

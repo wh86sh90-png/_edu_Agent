@@ -74,6 +74,30 @@ export function assertSingleScenario(scenario: string): M2FirstLiveScenarioId {
   return scenario;
 }
 
+export const M2_LIVE_SCENARIO_ENV = 'AI_LAB_M2_LIVE_SCENARIO';
+
+/** 유료 호출 직전에 필요한 조건. 스크립트를 거치지 않은 진입점에도 적용한다. */
+export function assertM2PaidPath(input: { env?: NodeJS.ProcessEnv; platform?: string; modelCalls?: number } = {}): M2FirstLiveScenarioId {
+  const env = input.env ?? process.env;
+  const platform = input.platform ?? process.platform;
+  const scenario = env[M2_LIVE_SCENARIO_ENV] ?? '';
+  assertLiveAllowed({ live: true, platform, env, scenario });
+  const id = assertSingleScenario(scenario);
+  if (input.modelCalls !== undefined && input.modelCalls >= M2_SCENARIO_PLAN[id].maxModelCalls) {
+    throw new Error(`시나리오 모델 호출 상한(${M2_SCENARIO_PLAN[id].maxModelCalls}회)에 도달해 추가 모델 호출을 거부했습니다.`);
+  }
+  return id;
+}
+
+export function m2PaidPathOpen(input: { env?: NodeJS.ProcessEnv; platform?: string; modelCalls?: number } = {}): boolean {
+  try {
+    assertM2PaidPath(input);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function assertLiveAllowed(input: { live: boolean; platform: string; env: NodeJS.ProcessEnv; scenario: string }): void {
   if (!input.live) return;
   if (input.platform !== 'darwin') throw new Error('LIVE 통합 시험은 MacBook 에서만 실행합니다. 이 환경에서는 모의 실행만 허용됩니다.');

@@ -145,10 +145,20 @@ async function main(): Promise<void> {
     headless: process.env.AI_LAB_M2_BROWSER_HEADLESS === '1',
     allowMockPasswordEntry: process.env.AI_LAB_M2_MOCK_BROWSER_LOGIN === '1',
   });
-  const m2Agent = new M2EducationAgentRuntime(m2Runtime.service, m2Browser, createM2LiveBinding({
-    budget: m2Runtime.apiBudget,
-    loadKey: () => apiKeys.load('openai'),
-  }), m2Plan ? { maxModelCalls: m2Plan.maxModelCalls, maxToolCalls: m2Plan.maxToolCalls } : undefined);
+  const testHarness = process.env.AI_LAB_M2_TEST_HARNESS === '1';
+  const testBase = process.env.AI_LAB_M2_TEST_OPENAI_BASE ?? '';
+  const testOpenAiBase = testHarness && /^http:\/\/127\.0\.0\.1:\d+\/v1$/.test(testBase) ? testBase : undefined;
+  const m2Agent = new M2EducationAgentRuntime(
+    m2Runtime.service,
+    m2Browser,
+    createM2LiveBinding({
+      budget: m2Runtime.apiBudget,
+      loadKey: () => (testOpenAiBase ? Promise.resolve('mock-key-000000000000000000') : apiKeys.load('openai')),
+      ...(testOpenAiBase ? { baseUrl: testOpenAiBase, platform: 'darwin' } : {}),
+    }),
+    m2Plan ? { maxModelCalls: m2Plan.maxModelCalls, maxToolCalls: m2Plan.maxToolCalls } : undefined,
+    testOpenAiBase ? { platform: 'darwin', env: process.env } : undefined,
+  );
   registerM2Ipc(m2Runtime, (e) => e.sender === win.webContents, async (id) => {
     m2Agent.clear(id);
     await m2Browser.closeFor(id);

@@ -1,18 +1,19 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { M2EducationAgentRuntime } from './agent/runtime';
-import { createM2LiveBinding } from './agent/live';
+import { createM2LiveBinding, probeM2PaidPathClosed } from './agent/live';
 import { M2AppBrowserRuntime } from './browser/appRuntime';
-import { isM2PaidCallAllowed, M2_BUDGET_FILE } from './budget';
+import { createM2Budget, M2_BUDGET_FILE } from './budget';
 import {
   assertLiveAllowed,
+  assertM2PaidPath,
   assertPlanBudget,
   assertSingleScenario,
   M2_SCENARIO_PLAN,
   scenarioLimits,
   type M2FirstLiveScenarioId,
 } from './livePlan';
-import { writeM2LiveReport, type BudgetDelta, type M2LiveReport, type M2LiveVerdict } from './liveReport';
+import { blockedM2LiveReport, writeM2LiveReport, type BudgetDelta, type M2LiveReport, type M2LiveVerdict } from './liveReport';
 import { M2Runtime } from './runtime';
 import { JsonEducationRepository } from './jsonRepository';
 import { seedEducation } from './seed';
@@ -26,6 +27,9 @@ export interface M2LiveRunOptions {
   env?: NodeJS.ProcessEnv;
   loadKey?: () => Promise<string | null>;
   preserveFiles?: string[];
+  m1BudgetPath?: string;
+  m2BudgetPath?: string;
+  openAiBaseUrl?: string;
 }
 
 interface BudgetSnap {
@@ -36,25 +40,42 @@ interface BudgetSnap {
   missing: boolean;
 }
 
+interface ModeLedger {
+  running: string | null;
+  done: string[];
+}
+
 function readBudget(path: string): BudgetSnap {
   if (!existsSync(path)) return { requests: 0, costUsd: 0, inputTokens: 0, outputTokens: 0, missing: true };
   const p = JSON.parse(readFileSync(path, 'utf8')) as { requests: number; costMicroUsd: number; inputTokens: number; outputTokens: number };
   return { requests: p.requests, costUsd: p.costMicroUsd / 1_000_000, inputTokens: p.inputTokens, outputTokens: p.outputTokens, missing: false };
 }
 
-function ledgerPath(outDir: string): string {
-  return join(outDir, 'ledger.json');
+function ledgerPath(outDir: string, mode: 'mock' | 'live'): string {
+  return join(outDir, `ledger-${mode}.json`);
 }
 
-function readLedger(outDir: string): { running: string | null; done: string[] } {
-  const path = ledgerPath(outDir);
+function readLedger(outDir: string, mode: 'mock' | 'live'): ModeLedger {
+  const path = ledgerPath(outDir, mode);
   if (!existsSync(path)) return { running: null, done: [] };
-  return JSON.parse(readFileSync(path, 'utf8')) as { running: string | null; done: string[] };
+  return JSON.parse(readFileSync(path, 'utf8')) as ModeLedger;
 }
 
-function writeLedger(outDir: string, ledger: { running: string | null; done: string[] }): void {
+function writeLedger(outDir: string, mode: 'mock' | 'live', ledger: ModeLedger): void {
   mkdirSync(outDir, { recursive: true });
-  writeFileSync(ledgerPath(outDir), `${JSON.stringify(ledger, null, 2)}\n`, { mode: 0o600 });
+  writeFileSync(ledgerPath(outDir, mode), `${JSON.stringify(ledger, null, 2)}\n`, { mode: 0o600 });
+}
+
+function snap(path: string | undefined): Buffer | null | undefined {
+  if (!path) return undefined;
+  return existsSync(path) ? readFileSync(path) : null;
+}
+
+function sameSnap(path: string | undefined, before: Buffer | null | undefined): boolean {
+  if (!path || before === undefined) return true;
+  const after = existsSync(path) ? readFileSync(path) : null;
+  if (before === null) return after === null;
+  return after !== null && before.equals(after);
 }
 
 function judge(id: M2FirstLiveScenarioId, answer: { status: string; evidence: { topics: Array<{ title: string; progressLabel: string }>; courses: Array<{ externalCourseId: string; linkedCourseId: string | null; browserProgressLabel: string | null }>; lookupIds: string[]; source: string; officialRecordsUnchanged: boolean } | null; toolsUsed: string[] }): { verdict: M2LiveVerdict; summary: string } {
@@ -79,31 +100,59 @@ function judge(id: M2FirstLiveScenarioId, answer: { status: string; evidence: { 
   return ok ? { verdict: 'PASS', summary: '현황과 검색·학습방 조회를 연결했습니다' } : { verdict: 'FAIL', summary: '연결 근거가 부족합니다' };
 }
 
+async function finishBlocked(opts: M2LiveRunOptions, mode: 'mock' | 'live', reason: string, verdict: M2LiveVerdict = 'BLOCKED'): Promise<never> {
+  const report = blockedM2LiveReport({ scenario: opts.scenario, mode, reason, verdict });
+  const gateClosedAfter = await probeM2PaidPathClosed(createM2Budget(join(opts.workDir, 'lab', 'gate-probe-budget.json')));
+  report.gateClosedAfter = gateClosedAfter;
+  writeM2LiveReport(opts.outDir, report, `${report.scenario}-${mode}-refused`);
+  throw new Error(reason);
+}
+
 export async function runM2LiveScenario(opts: M2LiveRunOptions): Promise<M2LiveReport> {
   const env = opts.env ?? process.env;
   const platform = opts.platform ?? process.platform;
-  const scenario = assertSingleScenario(opts.scenario);
-  assertLiveAllowed({ live: opts.live, platform, env, scenario });
-  if (opts.live && !isM2PaidCallAllowed(env)) throw new Error('M2 유료 호출 게이트가 닫혀 있습니다.');
-
+  const mode = opts.live ? 'live' : 'mock';
   mkdirSync(opts.outDir, { recursive: true });
-  const ledger = readLedger(opts.outDir);
-  if (ledger.running) throw new Error('이미 실행 중인 시나리오가 있습니다');
-  if (ledger.done.includes(scenario)) throw new Error(`시나리오 ${scenario} 는 이미 끝나 다시 실행하지 않습니다`);
-  writeLedger(opts.outDir, { running: scenario, done: ledger.done });
 
-  const preserved = (opts.preserveFiles ?? []).map((path) => ({ path, before: existsSync(path) ? readFileSync(path) : null }));
-  const budgetFile = join(opts.workDir, 'lab', M2_BUDGET_FILE);
+  let scenario: M2FirstLiveScenarioId;
+  try {
+    scenario = assertSingleScenario(opts.scenario);
+    assertLiveAllowed({ live: opts.live, platform, env, scenario });
+    if (opts.live) assertM2PaidPath({ env: { ...env, AI_LAB_M2_LIVE_SCENARIO: scenario }, platform });
+  } catch (e) {
+    return finishBlocked(opts, mode, e instanceof Error ? e.message : String(e));
+  }
+
+  const ledger = readLedger(opts.outDir, mode);
+  if (ledger.running) return finishBlocked(opts, mode, '이미 실행 중인 시나리오가 있습니다');
+  if (ledger.done.includes(scenario)) return finishBlocked(opts, mode, `시나리오 ${scenario} 는 이미 끝나 다시 실행하지 않습니다`);
+  writeLedger(opts.outDir, mode, { running: scenario, done: ledger.done });
+
+  const m1Before = snap(opts.m1BudgetPath);
+  const realM2Before = snap(opts.m2BudgetPath);
+  const budgetFile = opts.m2BudgetPath && opts.live ? opts.m2BudgetPath : join(opts.workDir, 'lab', M2_BUDGET_FILE);
   const before = readBudget(budgetFile);
-  assertPlanBudget(before);
+  try {
+    assertPlanBudget(before);
+  } catch (e) {
+    writeLedger(opts.outDir, mode, { running: null, done: ledger.done });
+    return finishBlocked(opts, mode, e instanceof Error ? e.message : String(e), 'FAIL');
+  }
 
   const limits = scenarioLimits(scenario);
   const runtime = new M2Runtime(opts.workDir, budgetFile, limits.maxModelCalls);
   const browser = new M2AppBrowserRuntime(runtime.service, opts.workDir, { headless: true, allowMockPasswordEntry: true });
+  const liveEnv = { ...env, AI_LAB_M2_LIVE_SCENARIO: scenario };
   const liveBinding = opts.live
-    ? createM2LiveBinding({ budget: runtime.apiBudget, loadKey: opts.loadKey ?? (async () => null), isOpen: () => isM2PaidCallAllowed(env) })
+    ? createM2LiveBinding({
+      budget: runtime.apiBudget,
+      loadKey: opts.loadKey ?? (async () => null),
+      env: liveEnv,
+      platform,
+      ...(opts.openAiBaseUrl ? { baseUrl: opts.openAiBaseUrl } : {}),
+    })
     : undefined;
-  const agent = new M2EducationAgentRuntime(runtime.service, browser, liveBinding, limits);
+  const agent = new M2EducationAgentRuntime(runtime.service, browser, liveBinding, limits, opts.live ? { env: liveEnv, platform } : undefined);
   const plan = M2_SCENARIO_PLAN[scenario];
   let report: M2LiveReport;
   try {
@@ -134,10 +183,17 @@ export async function runM2LiveScenario(opts: M2LiveRunOptions): Promise<M2LiveR
     };
     const stored = await new JsonEducationRepository(join(opts.workDir, 'm2', 'education.json'), () => seedEducation()).load();
     if (stored.schemaVersion !== 3) judged.verdict = 'FAIL';
+    const m1BudgetUnchanged = sameSnap(opts.m1BudgetPath, m1Before);
+    const mockRealM2Unchanged = !opts.live ? sameSnap(opts.m2BudgetPath, realM2Before) : true;
+    const mockBudgetOk = requestDelta === 0 && mockRealM2Unchanged;
+    const m2BudgetAccumulated = opts.live
+      ? after.requests >= before.requests && after.costUsd >= before.costUsd && (paid === 0 || (requestDelta > 0 && costDelta > 0))
+      : false;
+    const gateClosedAfter = await probeM2PaidPathClosed(createM2Budget(join(opts.workDir, 'lab', 'gate-probe-budget.json')));
     report = {
       scenario,
-      mode: opts.live ? 'live' : 'mock',
-      verdict: delta.matchesReport ? judged.verdict : 'FAIL',
+      mode,
+      verdict: delta.matchesReport && m1BudgetUnchanged && (opts.live ? m2BudgetAccumulated : mockBudgetOk) && gateClosedAfter ? judged.verdict : 'FAIL',
       requests: opts.live ? requestDelta : 0,
       inputTokens: after.inputTokens - before.inputTokens,
       outputTokens: after.outputTokens - before.outputTokens,
@@ -147,22 +203,49 @@ export async function runM2LiveScenario(opts: M2LiveRunOptions): Promise<M2LiveR
       toolsUsed: answer.toolsUsed,
       evidenceSummary: judged.summary,
       failureReason: answer.failureReason,
-      gateClosedAfter: !isM2PaidCallAllowed(env),
+      electronExited: true,
+      gateClosedAfter,
+      m1BudgetUnchanged,
+      m2BudgetAccumulated,
       budgetDelta: delta,
       paidCalls: paid,
     };
-    for (const file of preserved) {
-      const after = existsSync(file.path) ? readFileSync(file.path) : null;
-      if ((file.before === null) !== (after === null) || (file.before && after && !file.before.equals(after))) {
-        report.verdict = 'FAIL';
-        report.evidenceSummary = '보존해야 할 예산 또는 이력 파일이 바뀌었습니다';
-      }
-    }
+    if (!m1BudgetUnchanged) report.evidenceSummary = 'M1 예산 파일이 바뀌었습니다';
+    if (opts.live && !m2BudgetAccumulated) report.evidenceSummary = 'M2 예산이 누적되지 않았거나 초기화되었습니다';
+    if (!opts.live && !mockBudgetOk) report.evidenceSummary = 'MOCK 실행이 실제 M2 누적 예산을 바꿨습니다';
     writeM2LiveReport(opts.outDir, report);
-    writeLedger(opts.outDir, { running: null, done: [...ledger.done, scenario] });
+    writeLedger(opts.outDir, mode, { running: null, done: report.verdict === 'PASS' ? [...ledger.done, scenario] : ledger.done });
     return report;
   } catch (e) {
-    writeLedger(opts.outDir, { running: null, done: ledger.done });
+    const after = readBudget(budgetFile);
+    const reason = e instanceof Error ? e.message : String(e);
+    const gateClosedAfter = await probeM2PaidPathClosed(createM2Budget(join(opts.workDir, 'lab', 'gate-probe-budget.json')));
+    report = {
+      ...blockedM2LiveReport({ scenario, mode, reason, verdict: 'FAIL' }),
+      requests: opts.live ? after.requests - before.requests : 0,
+      inputTokens: after.inputTokens - before.inputTokens,
+      outputTokens: after.outputTokens - before.outputTokens,
+      costUsd: opts.live ? after.costUsd - before.costUsd : 0,
+      electronExited: true,
+      gateClosedAfter,
+      m1BudgetUnchanged: sameSnap(opts.m1BudgetPath, m1Before),
+      m2BudgetAccumulated: opts.live ? after.requests >= before.requests && after.costUsd >= before.costUsd && after.requests > before.requests : false,
+      budgetDelta: {
+        requestsBefore: before.requests,
+        requestsAfter: after.requests,
+        requestDelta: after.requests - before.requests,
+        costBefore: before.costUsd,
+        costAfter: after.costUsd,
+        costDelta: after.costUsd - before.costUsd,
+        inputTokensBefore: before.inputTokens,
+        inputTokensAfter: after.inputTokens,
+        outputTokensBefore: before.outputTokens,
+        outputTokensAfter: after.outputTokens,
+        matchesReport: true,
+      },
+    };
+    writeM2LiveReport(opts.outDir, report);
+    writeLedger(opts.outDir, mode, { running: null, done: ledger.done });
     throw e;
   } finally {
     agent.clear(11);
