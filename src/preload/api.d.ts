@@ -14,6 +14,7 @@ import type {
   OrganizationUnit,
   UserAccount,
 } from '../shared/m2Types';
+import type { EducationAgentAnswer, EducationAgentStatusView } from '../shared/m2AgentIpc';
 import type { BrowserAppStatus, BrowserInstitutionChoice, BrowserLookupView } from '../shared/m2BrowserIpc';
 import type { IpcOutcome as AgentOutcome } from '../shared/ipc';
 
@@ -101,6 +102,16 @@ export interface M2BrowserApi {
   lookups(sessionId: string): Promise<IpcOutcome<BrowserLookupView[]>>;
 }
 
+export interface M2AgentApi {
+  ask(sessionId: string, request: string): Promise<IpcOutcome<EducationAgentAnswer>>;
+  status(sessionId: string): Promise<IpcOutcome<EducationAgentStatusView>>;
+  pause(sessionId: string): Promise<IpcOutcome<EducationAgentStatusView>>;
+  resume(sessionId: string): Promise<IpcOutcome<EducationAgentStatusView>>;
+  stop(sessionId: string): Promise<IpcOutcome<EducationAgentStatusView>>;
+  takeOver(sessionId: string): Promise<IpcOutcome<EducationAgentStatusView>>;
+  release(sessionId: string): Promise<IpcOutcome<EducationAgentStatusView>>;
+}
+
 declare global {
   interface Window {
     lab: LabApi;
@@ -108,5 +119,6 @@ declare global {
     agentLab: AgentLabApi;
     m2Lab: M2LabApi;
     m2Browser: M2BrowserApi;
+    m2Agent: M2AgentApi;
   }
 }

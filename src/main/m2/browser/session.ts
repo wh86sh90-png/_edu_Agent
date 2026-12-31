@@ -3,7 +3,7 @@ import { BrowserEngine } from '../../browser/engine';
 import { isM2LiveAllowed, reserveM2Inference } from '../budget';
 import { assertMockOrigin } from './liveHosts';
 import { institutionAccessPolicy, isInstitutionSensitiveUrl } from './policy';
-import { businessModelPayload, sanitizeForModel } from './privacy';
+import { businessModelPayload, redactPersonal, sanitizeForModel } from './privacy';
 import { assertLookupScreen, recognizeScreen } from './recognition';
 import {
   BrowserLookupError,
@@ -192,6 +192,19 @@ export class InstitutionSession {
     }
     if (this.loginState === 'expired') this.halt(new BrowserLookupError('expired', '로그인이 만료되었습니다'));
     return this.loginState;
+  }
+
+  /** 페이지 문구는 신뢰하지 않는 데이터다. 로그인 화면과 개인정보는 모델에 보내지 않는다. */
+  async untrustedPageText(): Promise<string | null> {
+    if (this.control !== 'agent' || this.paused || this.halted) return null;
+    const engine = this.requireEngine();
+    if (isInstitutionSensitiveUrl(engine.currentUrl(), this.profile) || (await engine.hasPasswordField())) return null;
+    try {
+      const snapshot = await engine.snapshot();
+      return redactPersonal(snapshot.text, this.profile).slice(0, 500);
+    } catch {
+      return null;
+    }
   }
 
   async modelScreen(): Promise<ModelScreenPayload | null> {

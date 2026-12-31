@@ -52,6 +52,62 @@ export class M2AppBrowserRuntime {
     if (this.portalB) this.portalB.latencyMs = ms;
   }
 
+  /** 시험용. 모의 기관 세션을 만료한다. */
+  expireMockSessionsForTest(institutionId: string): void {
+    this.mockOf(institutionId)?.expireAllSessions();
+  }
+
+  /** 시험용. 목록 표를 숨겨 화면 인식 실패를 만든다. */
+  hideMockTablesForTest(institutionId: string, hidden: boolean): void {
+    const mock = this.mockOf(institutionId);
+    if (mock) mock.hideTables = hidden;
+  }
+
+  /** 시험용. 페이지에 신뢰하지 않는 지시 문구를 넣는다. */
+  injectMockPageTextForTest(institutionId: string, enabled: boolean): void {
+    const mock = this.mockOf(institutionId);
+    if (mock) mock.injection = enabled;
+  }
+
+  /** 시험용. 연결된 계정과 다른 모의 계정으로 로그인한다. */
+  async loginMockAccountForTest(sessionId: string, webContentsId: number, accountId: string, password: string): Promise<void> {
+    if (!this.options.allowMockPasswordEntry) throw new Error('자동 비밀번호 입력은 모의 시험에서만 허용됩니다');
+    const handle = await this.requireHandle(sessionId, webContentsId);
+    await handle.session.mockOnlyLogin(accountId, password);
+  }
+
+  /** 시험용. 모의 학습방 진도를 바꾼다. */
+  setMockProgressForTest(institutionId: string, accountId: string, courseId: string, progressPercent: number | null): void {
+    this.mockOf(institutionId)?.setEnrollmentProgress(accountId, courseId, progressPercent);
+  }
+
+  mockEnrollHitsForTest(institutionId: string): number {
+    const mock = this.mockOf(institutionId);
+    if (!mock) return 0;
+    let total = 0;
+    for (const [path, count] of mock.hits) {
+      if (path.endsWith('/enroll')) total += count;
+    }
+    return total;
+  }
+
+  activeInstitutionId(sessionId: string, webContentsId: number): string | null {
+    const active = this.active.get(webContentsId);
+    if (!active || active.sessionId !== sessionId) return null;
+    return active.institutionId;
+  }
+
+  async readUntrustedPageText(sessionId: string, webContentsId: number): Promise<string | null> {
+    const handle = await this.requireHandle(sessionId, webContentsId);
+    return handle.session.untrustedPageText();
+  }
+
+  private mockOf(institutionId: string): MockInstitution | null {
+    if (institutionId === 'inst-danjae-mock') return this.portalA;
+    if (institutionId === 'inst-other-mock') return this.portalB;
+    return null;
+  }
+
   async institutions(sessionId: string, webContentsId: number): Promise<BrowserInstitutionChoice[]> {
     const session = this.requireLearner(sessionId, webContentsId);
     const dataInstitutions = [

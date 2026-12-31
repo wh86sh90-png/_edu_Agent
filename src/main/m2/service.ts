@@ -142,6 +142,37 @@ export class EducationService {
     return (data.browserLookups ?? []).filter((row) => row.userId === session.userId);
   }
 
+  /**
+   * 일반 사용자 본인 현황만 읽는다. 표시 이름, 연락처, 다른 사용자 배정은 넣지 않는다.
+   * 브라우저 조회 결과를 공식 진도나 이수로 바꾸지 않는다.
+   */
+  async ownLearnerEvidence(sessionId: string, webContentsId: number): Promise<{
+    userId: string;
+    topics: LearnerTopicView[];
+    recognitions: Array<{ topicId: string; courseId: string }>;
+    courses: TrainingCourse[];
+    courseResults: Array<Pick<CourseResult, 'userId' | 'courseId' | 'applicationStatus' | 'progressPercent' | 'completionStatus'>>;
+  }> {
+    const session = this.sessionOf(sessionId, webContentsId);
+    if (session.role !== 'learner') throw new EducationError('일반 사용자만 본인 필수교육 현황을 조회할 수 있습니다.');
+    const data = await this.data();
+    return {
+      userId: session.userId,
+      topics: this.topicViews(data, session.userId),
+      recognitions: data.recognitions.filter((row) => row.active).map((row) => ({ topicId: row.topicId, courseId: row.courseId })),
+      courses: data.courses,
+      courseResults: data.courseResults
+        .filter((row) => row.userId === session.userId)
+        .map((row) => ({
+          userId: row.userId,
+          courseId: row.courseId,
+          applicationStatus: row.applicationStatus,
+          progressPercent: row.progressPercent,
+          completionStatus: row.completionStatus,
+        })),
+    };
+  }
+
   async appendBrowserLookup(
     sessionId: string,
     webContentsId: number,

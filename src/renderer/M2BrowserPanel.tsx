@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type JSX } from 'react';
+import type { EducationAgentAnswer } from '../shared/m2AgentIpc';
 import type { BrowserAppStatus, BrowserInstitutionChoice, BrowserLookupView } from '../shared/m2BrowserIpc';
 import type { SessionView } from '../shared/m2Types';
 
@@ -38,8 +39,17 @@ export function M2BrowserPanel(): JSX.Element {
   const [status, setStatus] = useState<BrowserAppStatus | null>(null);
   const [lookups, setLookups] = useState<BrowserLookupView[]>([]);
   const [query, setQuery] = useState('개인정보');
+  const [nlRequest, setNlRequest] = useState('내 필수교육 어디까지 했나');
+  const [agentAnswer, setAgentAnswer] = useState<EducationAgentAnswer | null>(null);
   const [message, setMessage] = useState('');
   const sessionIdRef = useRef<string | null>(null);
+  const viewEpochRef = useRef(0);
+
+  const bumpView = (): number => {
+    viewEpochRef.current += 1;
+    setAgentAnswer(null);
+    return viewEpochRef.current;
+  };
 
   const refresh = useCallback(async () => {
     const env = await window.m2Lab.env();
@@ -49,8 +59,10 @@ export function M2BrowserPanel(): JSX.Element {
     const nextSessionId = s?.sessionId ?? null;
     if (sessionIdRef.current !== nextSessionId) {
       sessionIdRef.current = nextSessionId;
+      viewEpochRef.current += 1;
       setStatus(null);
       setLookups([]);
+      setAgentAnswer(null);
       setMessage('');
     }
     setSession(s);
@@ -58,6 +70,7 @@ export function M2BrowserPanel(): JSX.Element {
       setInstitutions([]);
       setStatus(null);
       setLookups([]);
+      setAgentAnswer(null);
       return;
     }
     const list = await window.m2Browser.institutions(s.sessionId);
@@ -101,7 +114,10 @@ export function M2BrowserPanel(): JSX.Element {
                 ))}
               </select>
             </label>
-            <button onClick={() => void run(() => window.m2Browser.launch(session.sessionId, institutionId))}>브라우저 실행</button>
+            <button onClick={() => void run(() => {
+              bumpView();
+              return window.m2Browser.launch(session.sessionId, institutionId);
+            })}>브라우저 실행</button>
             <button onClick={() => void run(() => window.m2Browser.beginLogin(session.sessionId))}>로그인 화면 열기</button>
             <button onClick={() => void run(() => window.m2Browser.confirmLogin(session.sessionId))}>로그인 확인</button>
             {mockLogin && (
@@ -114,9 +130,32 @@ export function M2BrowserPanel(): JSX.Element {
             <button onClick={() => void run(() => window.m2Browser.myRoom(session.sessionId))}>학습방·진도 조회</button>
           </div>
           <div className="buttons">
+            <input aria-label="자연어 필수교육 요청" value={nlRequest} onChange={(e) => setNlRequest(e.target.value)} />
+            <button onClick={() => void run(async () => {
+              const epoch = viewEpochRef.current;
+              const result = await window.m2Agent.ask(session.sessionId, nlRequest);
+              if (epoch === viewEpochRef.current && result.ok) setAgentAnswer(result.value);
+              return result;
+            })}>자연어 조회</button>
+            <button onClick={() => void run(() => window.m2Agent.pause(session.sessionId))}>자연어 작업 멈춤</button>
+            <button onClick={() => void run(() => window.m2Agent.resume(session.sessionId))}>자연어 작업 계속</button>
+            <button onClick={() => void run(() => {
+              bumpView();
+              return window.m2Agent.stop(session.sessionId);
+            })}>자연어 작업 끝냄</button>
+            <button onClick={() => void run(() => window.m2Agent.takeOver(session.sessionId))}>자연어 작업 사용자 조작</button>
+            <button onClick={() => void run(() => window.m2Agent.release(session.sessionId))}>자연어 작업 에이전트 조작</button>
+          </div>
+          {agentAnswer && (
+            <pre className="message m2-agent-answer">{agentAnswer.status === 'SUCCEEDED' ? agentAnswer.summary : `실패: ${[agentAnswer.failureReason, agentAnswer.summary].filter(Boolean).join(' · ')}`}</pre>
+          )}
+          <div className="buttons">
             <button onClick={() => void run(() => window.m2Browser.pause(session.sessionId))}>일시정지</button>
             <button onClick={() => void run(() => window.m2Browser.resume(session.sessionId))}>재개</button>
-            <button onClick={() => void run(() => window.m2Browser.stop(session.sessionId))}>중지</button>
+            <button onClick={() => void run(() => {
+              bumpView();
+              return window.m2Browser.stop(session.sessionId);
+            })}>중지</button>
             <button onClick={() => void run(() => window.m2Browser.takeOver(session.sessionId))}>제어권 인수</button>
             <button onClick={() => void run(() => window.m2Browser.release(session.sessionId))}>제어권 반환</button>
           </div>
