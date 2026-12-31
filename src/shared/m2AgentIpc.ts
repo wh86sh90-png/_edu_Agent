@@ -70,7 +70,7 @@ export interface EducationAgentAnswer {
   evidence: EducationAgentEvidence | null;
   modelCalls: number;
   toolCalls: number;
-  paidCalls: 0;
+  paidCalls: number;
   toolsUsed: string[];
 }
 

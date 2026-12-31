@@ -22,10 +22,12 @@ import { SecureStore } from './security/secureStore';
 import { registerAgentIpc } from './agent/agentIpc';
 import { AgentRuntime } from './agent/runtime';
 import { registerM2AgentIpc } from './m2/agent/ipc';
+import { createM2LiveBinding } from './m2/agent/live';
 import { M2EducationAgentRuntime } from './m2/agent/runtime';
 import { registerM2BrowserIpc } from './m2/browser/appIpc';
 import { M2AppBrowserRuntime } from './m2/browser/appRuntime';
 import { registerM2Ipc } from './m2/ipc';
+import { isFirstLiveScenario, M2_SCENARIO_PLAN } from './m2/livePlan';
 import { M2Runtime } from './m2/runtime';
 
 const processStartedAt = Date.now();
@@ -72,6 +74,7 @@ async function main(): Promise<void> {
   session.defaultSession.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
 
   const userData = app.getPath('userData');
+  const apiCredentialDir = process.env.AI_LAB_API_CREDENTIALS_FROM || join(userData, 'api-credentials');
   const encryptor = new ElectronSafeStorageEncryptor();
   const store = new SecureStore(join(userData, 'credentials'), encryptor);
   const budget = new InferenceBudget(join(userData, 'lab', 'inference-budget.json'));
@@ -96,7 +99,7 @@ async function main(): Promise<void> {
   });
 
   // 공식 API Key 연결: 구독 연결과 저장소·게이트·카운터·결과 파일을 모두 분리한다.
-  const apiKeyStore = new SecureStore(join(userData, 'api-credentials'), encryptor);
+  const apiKeyStore = new SecureStore(apiCredentialDir, encryptor);
   const apiKeys = new ApiKeyStore(apiKeyStore);
   const apiConnections = createApiConnections({ userData, keys: apiKeys, isOpen: (v) => isApiVendorAllowed(v) });
 
@@ -135,12 +138,27 @@ async function main(): Promise<void> {
   // 화면이 로드되기 전에 IPC 를 등록한다. 로드 후에 등록하면 첫 env 조회가 실패할 수 있다.
   const win = createWindow();
   registerAgentIpc(agentRuntime, (e) => e.sender === win.webContents);
-  const m2Runtime = new M2Runtime(userData);
+  const m2Scenario = process.env.AI_LAB_M2_LIVE_SCENARIO ?? '';
+  const m2Plan = isFirstLiveScenario(m2Scenario) ? M2_SCENARIO_PLAN[m2Scenario] : null;
+  const m2Runtime = new M2Runtime(userData, process.env.AI_LAB_M2_BUDGET_PATH, m2Plan?.maxModelCalls ?? null);
   const m2Browser = new M2AppBrowserRuntime(m2Runtime.service, userData, {
     headless: process.env.AI_LAB_M2_BROWSER_HEADLESS === '1',
     allowMockPasswordEntry: process.env.AI_LAB_M2_MOCK_BROWSER_LOGIN === '1',
   });
-  const m2Agent = new M2EducationAgentRuntime(m2Runtime.service, m2Browser);
+  const testHarness = process.env.AI_LAB_M2_TEST_HARNESS === '1';
+  const testBase = process.env.AI_LAB_M2_TEST_OPENAI_BASE ?? '';
+  const testOpenAiBase = testHarness && /^http:\/\/127\.0\.0\.1:\d+\/v1$/.test(testBase) ? testBase : undefined;
+  const m2Agent = new M2EducationAgentRuntime(
+    m2Runtime.service,
+    m2Browser,
+    createM2LiveBinding({
+      budget: m2Runtime.apiBudget,
+      loadKey: () => (testOpenAiBase ? Promise.resolve('mock-key-000000000000000000') : apiKeys.load('openai')),
+      ...(testOpenAiBase ? { baseUrl: testOpenAiBase, platform: 'darwin' } : {}),
+    }),
+    m2Plan ? { maxModelCalls: m2Plan.maxModelCalls, maxToolCalls: m2Plan.maxToolCalls } : undefined,
+    testOpenAiBase ? { platform: 'darwin', env: process.env } : undefined,
+  );
   registerM2Ipc(m2Runtime, (e) => e.sender === win.webContents, async (id) => {
     m2Agent.clear(id);
     await m2Browser.closeFor(id);

@@ -12,7 +12,7 @@ export function launchElectron(userDataDir, port, extraEnv = {}) {
   if (process.platform !== 'darwin') args.splice(1, 0, '--no-sandbox');
   return spawn(electronPath, args, {
     stdio: 'ignore',
-    env: { ...process.env, AI_LAB_ALLOW_LIVE: '', AI_LAB_ALLOW_API: '', AI_LAB_ALLOW_M1: '', AI_LAB_ALLOW_M1_LIVE: '', ...extraEnv },
+    env: { ...process.env, AI_LAB_ALLOW_LIVE: '', AI_LAB_ALLOW_API: '', AI_LAB_ALLOW_M1: '', AI_LAB_ALLOW_M1_LIVE: '', AI_LAB_ALLOW_M2_LIVE: '', AI_LAB_ALLOW_M2_SCENARIO: '', ...extraEnv },
   });
 }
 
@@ -88,14 +88,21 @@ export async function connectPage(wsUrl) {
 }
 
 export async function stopElectron(child) {
-  if (!child || child.killed || child.exitCode !== null) return;
+  if (!child) return true;
+  if (child.exitCode !== null || child.signalCode !== null) return true;
+  const exited = () => child.exitCode !== null || child.signalCode !== null;
   child.kill();
   await Promise.race([
     new Promise((resolve) => child.once('exit', resolve)),
-    sleep(4000).then(() => {
-      if (child.exitCode === null) child.kill('SIGKILL');
-    }),
+    sleep(4000),
   ]);
+  if (exited()) return true;
+  child.kill('SIGKILL');
+  await Promise.race([
+    new Promise((resolve) => child.once('exit', resolve)),
+    sleep(4000),
+  ]);
+  return exited();
 }
 
 export function createUi(session) {

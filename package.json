@@ -27,7 +27,9 @@
     "m2:app-browser-check": "node scripts/m2-app-browser-check.mjs",
     "m2:mac-app-verify": "node scripts/m2-mac-app-verify.mjs",
     "m2:agent-check": "node scripts/m2-agent-check.mjs",
-    "m2:mac-agent-verify": "node scripts/m2-mac-agent-verify.mjs"
+    "m2:mac-agent-verify": "node scripts/m2-mac-agent-verify.mjs",
+    "m2:live-integration": "node scripts/m2-live-integration.mjs",
+    "m2:live-integration:live": "node scripts/m2-live-integration.mjs --live"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",

@@ -37,3 +37,5 @@ jobs:
         run: xvfb-run -a npm run m2:mac-app-verify -- --skip-build
       - name: M2-4 자연어 필수교육 연결 검증(실제 기관·유료 API 없음)
         run: xvfb-run -a npm run m2:mac-agent-verify -- --skip-build
+      - name: M2 LIVE 사용자 스크립트 경로(실제 OpenAI·기관 없음)
+        run: xvfb-run -a node scripts/m2-live-script-check.mjs

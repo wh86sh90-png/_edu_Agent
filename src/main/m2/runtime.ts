@@ -1,7 +1,8 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { MockLmsAdapter } from './adapters';
-import { createM2Budget, isM2LiveAllowed, M2_BUDGET_FILE, M2_BUDGET_LIMITS } from './budget';
+import type { ApiBudget } from '../net/apiBudget';
+import { createM2Budget, isM2PaidCallAllowed, M2_BUDGET_FILE, M2_BUDGET_LIMITS } from './budget';
 import { JsonEducationRepository } from './jsonRepository';
 import { seedEducation } from './seed';
 import { EducationService } from './service';
@@ -20,10 +21,10 @@ export class M2Runtime {
   readonly service: EducationService;
   readonly danjae: MockLmsAdapter;
   readonly other: MockLmsAdapter;
-  private readonly budget;
+  readonly apiBudget: ApiBudget;
   private readonly mockFile: string;
 
-  constructor(userData: string) {
+  constructor(userData: string, budgetFile?: string, maxRunRequests: number | null = null) {
     this.mockFile = join(userData, 'm2', 'mock-lms.json');
     const persist = () => this.saveMockState();
     this.danjae = new MockLmsAdapter('baeumnuri-mock', [
@@ -38,7 +39,7 @@ export class M2Runtime {
       [this.danjae.adapterId, this.danjae],
       [this.other.adapterId, this.other],
     ]));
-    this.budget = createM2Budget(join(userData, 'lab', M2_BUDGET_FILE));
+    this.apiBudget = createM2Budget(budgetFile ?? join(userData, 'lab', M2_BUDGET_FILE), maxRunRequests);
   }
 
   private loadMockState(): void {
@@ -68,9 +69,9 @@ export class M2Runtime {
     browserMockLogin: boolean;
     budget: { requests: number; maxRequests: number; costUsd: number; maxCostUsd: number; readable: boolean };
   }> {
-    const status = await this.budget.status();
+    const status = await this.apiBudget.status();
     return {
-      liveAllowed: isM2LiveAllowed(),
+      liveAllowed: isM2PaidCallAllowed(),
       browserMockLogin: process.env.AI_LAB_M2_MOCK_BROWSER_LOGIN === '1',
       budget: {
         requests: status.requests,
