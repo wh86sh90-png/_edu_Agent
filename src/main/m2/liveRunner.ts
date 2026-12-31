@@ -16,7 +16,16 @@ import {
   scenarioLimits,
   type M2FirstLiveScenarioId,
 } from './livePlan';
-import { blockedM2LiveReport, writeM2LiveReport, type BudgetDelta, type M2LiveReport, type M2LiveVerdict } from './liveReport';
+import {
+  blockedM2LiveReport,
+  reservedMicroUsd,
+  settledCostUsd,
+  writeM2LiveReport,
+  type BudgetDelta,
+  type M2LiveApiError,
+  type M2LiveReport,
+  type M2LiveVerdict,
+} from './liveReport';
 import { M2Runtime } from './runtime';
 import { JsonEducationRepository } from './jsonRepository';
 import { seedEducation } from './seed';
@@ -41,7 +50,34 @@ interface BudgetSnap {
   costUsd: number;
   inputTokens: number;
   outputTokens: number;
+  unsettled: number;
+  unsettledReservedUsd: number;
+  settledCostUsd: number;
   missing: boolean;
+}
+
+function budgetDeltaOf(before: BudgetSnap, after: BudgetSnap, matchesReport: boolean): BudgetDelta {
+  return {
+    requestsBefore: before.requests,
+    requestsAfter: after.requests,
+    requestDelta: after.requests - before.requests,
+    costBefore: before.costUsd,
+    costAfter: after.costUsd,
+    costDelta: after.costUsd - before.costUsd,
+    settledCostBefore: before.settledCostUsd,
+    settledCostAfter: after.settledCostUsd,
+    settledCostDelta: after.settledCostUsd - before.settledCostUsd,
+    unsettledCountBefore: before.unsettled,
+    unsettledCountAfter: after.unsettled,
+    unsettledReservedUsdBefore: before.unsettledReservedUsd,
+    unsettledReservedUsdAfter: after.unsettledReservedUsd,
+    unsettledReservedDeltaUsd: after.unsettledReservedUsd - before.unsettledReservedUsd,
+    inputTokensBefore: before.inputTokens,
+    inputTokensAfter: after.inputTokens,
+    outputTokensBefore: before.outputTokens,
+    outputTokensAfter: after.outputTokens,
+    matchesReport,
+  };
 }
 
 interface ModeLedger {
@@ -50,9 +86,36 @@ interface ModeLedger {
 }
 
 function readBudget(path: string): BudgetSnap {
-  if (!existsSync(path)) return { requests: 0, costUsd: 0, inputTokens: 0, outputTokens: 0, missing: true };
-  const p = JSON.parse(readFileSync(path, 'utf8')) as { requests: number; costMicroUsd: number; inputTokens: number; outputTokens: number };
-  return { requests: p.requests, costUsd: p.costMicroUsd / 1_000_000, inputTokens: p.inputTokens, outputTokens: p.outputTokens, missing: false };
+  const empty: BudgetSnap = {
+    requests: 0,
+    costUsd: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    unsettled: 0,
+    unsettledReservedUsd: 0,
+    settledCostUsd: 0,
+    missing: true,
+  };
+  if (!existsSync(path)) return empty;
+  const p = JSON.parse(readFileSync(path, 'utf8')) as {
+    requests: number;
+    costMicroUsd: number;
+    inputTokens: number;
+    outputTokens: number;
+    unsettled?: number;
+    reservations?: Record<string, number>;
+  };
+  const reservedMicro = reservedMicroUsd(p.reservations);
+  return {
+    requests: p.requests,
+    costUsd: p.costMicroUsd / 1_000_000,
+    inputTokens: p.inputTokens,
+    outputTokens: p.outputTokens,
+    unsettled: p.unsettled ?? 0,
+    unsettledReservedUsd: reservedMicro / 1_000_000,
+    settledCostUsd: settledCostUsd(p.costMicroUsd, p.reservations),
+    missing: false,
+  };
 }
 
 function ledgerPath(opts: M2LiveRunOptions, mode: 'mock' | 'live'): string {
@@ -221,19 +284,11 @@ export async function runM2LiveScenario(opts: M2LiveRunOptions): Promise<M2LiveR
     const requestDelta = after.requests - before.requests;
     const costDelta = after.costUsd - before.costUsd;
     const paid = opts.live ? answer.paidCalls : 0;
-    const delta: BudgetDelta = {
-      requestsBefore: before.requests,
-      requestsAfter: after.requests,
-      requestDelta,
-      costBefore: before.costUsd,
-      costAfter: after.costUsd,
-      costDelta,
-      inputTokensBefore: before.inputTokens,
-      inputTokensAfter: after.inputTokens,
-      outputTokensBefore: before.outputTokens,
-      outputTokensAfter: after.outputTokens,
-      matchesReport: opts.live ? requestDelta === paid : requestDelta === 0 && paid === 0,
-    };
+    const delta = budgetDeltaOf(
+      before,
+      after,
+      opts.live ? requestDelta === paid : requestDelta === 0 && paid === 0,
+    );
     const stored = await new JsonEducationRepository(join(opts.workDir, 'm2', 'education.json'), () => seedEducation()).load();
     if (stored.schemaVersion !== 3) judged.verdict = 'FAIL';
     const m1BudgetUnchanged = sameSnap(opts.m1BudgetPath, m1Before);
@@ -261,6 +316,7 @@ export async function runM2LiveScenario(opts: M2LiveRunOptions): Promise<M2LiveR
       toolsUsed: answer.toolsUsed,
       evidenceSummary: judged.summary,
       failureReason: answer.failureReason,
+      apiError: (answer.apiError ?? null) as M2LiveApiError | null,
       electronExited: true,
       gateClosedAfter,
       m1BudgetUnchanged,
@@ -295,19 +351,8 @@ export async function runM2LiveScenario(opts: M2LiveRunOptions): Promise<M2LiveR
       gateClosedAfter,
       m1BudgetUnchanged: sameSnap(opts.m1BudgetPath, m1Before),
       m2BudgetAccumulated: opts.live ? after.requests >= before.requests && after.costUsd >= before.costUsd && after.requests > before.requests : false,
-      budgetDelta: {
-        requestsBefore: before.requests,
-        requestsAfter: after.requests,
-        requestDelta: after.requests - before.requests,
-        costBefore: before.costUsd,
-        costAfter: after.costUsd,
-        costDelta: after.costUsd - before.costUsd,
-        inputTokensBefore: before.inputTokens,
-        inputTokensAfter: after.inputTokens,
-        outputTokensBefore: before.outputTokens,
-        outputTokensAfter: after.outputTokens,
-        matchesReport: true,
-      },
+      budgetDelta: budgetDeltaOf(before, after, true),
+      apiError: null,
     };
     const finalBudget = readBudget(budgetFile);
     if (!budgetMatches(finalBudget, report, opts.live)) {

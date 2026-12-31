@@ -61,6 +61,17 @@ const server = createServer((req, res) => {
     requests += 1;
     const usage = { input_tokens: 40, output_tokens: 10 };
     const needTool = !raw.includes('function_call_output');
+    if (needTool === false) {
+      let input = [];
+      try { input = JSON.parse(raw).input ?? []; } catch { /* 아래 검사에서 걸린다 */ }
+      const calls = new Set(input.filter((row) => row?.type === 'function_call').map((row) => row.call_id));
+      const outputs = input.filter((row) => row?.type === 'function_call_output').map((row) => row.call_id);
+      if (outputs.some((id) => !calls.has(id))) {
+        res.writeHead(400, { 'content-type': 'application/json', 'x-request-id': 'req_script_bad_call' });
+        res.end(JSON.stringify({ error: { message: 'No matching function_call', code: 'invalid_function_call_linkage', param: 'input' } }));
+        return;
+      }
+    }
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     if (needTool) {
       const item = { type: 'function_call', id: 'fc_1', call_id: `call_${requests}`, name: 'read_own_status', arguments: '{}' };

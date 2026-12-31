@@ -120,6 +120,7 @@ describe('M2 LIVE 시나리오 계획', () => {
       toolsUsed: ['read_own_status'],
       evidenceSummary: '확인 sk-secretvalue99 mock-learner-pass',
       failureReason: null,
+      apiError: null,
       electronExited: true,
       gateClosedAfter: true,
       m1BudgetUnchanged: true,
@@ -127,6 +128,9 @@ describe('M2 LIVE 시나리오 계획', () => {
       budgetDelta: {
         requestsBefore: 0, requestsAfter: 0, requestDelta: 0,
         costBefore: 0, costAfter: 0, costDelta: 0,
+        settledCostBefore: 0, settledCostAfter: 0, settledCostDelta: 0,
+        unsettledCountBefore: 0, unsettledCountAfter: 0,
+        unsettledReservedUsdBefore: 0, unsettledReservedUsdAfter: 0, unsettledReservedDeltaUsd: 0,
         inputTokensBefore: 0, inputTokensAfter: 0,
         outputTokensBefore: 0, outputTokensAfter: 0,
         matchesReport: true,

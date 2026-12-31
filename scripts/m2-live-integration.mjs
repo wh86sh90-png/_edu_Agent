@@ -1,7 +1,7 @@
 // M2 LIVE 개별 시나리오 실행. 기본은 닫힌 게이트의 모의 실행.
 // LIVE 는 --live, MacBook, 두 게이트, L1 시나리오 승인이 모두 있을 때만 연다.
 // 사용: npm run build && npm run m2:live-integration -- --scenario=L1
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
@@ -57,15 +57,62 @@ function sameSnapshot(before) {
   return before.bytes.equals(after.bytes);
 }
 
+function reservedMicroUsd(reservations) {
+  if (!reservations || typeof reservations !== 'object') return 0;
+  return Object.values(reservations).reduce((sum, micro) => sum + (micro ?? 0), 0);
+}
+
+function settledCostUsd(costMicroUsd, reservations) {
+  return Math.max(0, (costMicroUsd ?? 0) - reservedMicroUsd(reservations)) / 1_000_000;
+}
+
 function readBudget(path) {
-  if (!existsSync(path)) return { requests: 0, costUsd: 0, inputTokens: 0, outputTokens: 0, missing: true };
+  const empty = {
+    requests: 0,
+    costUsd: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    unsettled: 0,
+    unsettledReservedUsd: 0,
+    settledCostUsd: 0,
+    missing: true,
+  };
+  if (!existsSync(path)) return empty;
   const p = JSON.parse(readFileSync(path, 'utf8'));
+  const reservedMicro = reservedMicroUsd(p.reservations);
   return {
     requests: p.requests ?? 0,
     costUsd: (p.costMicroUsd ?? 0) / 1_000_000,
     inputTokens: p.inputTokens ?? 0,
     outputTokens: p.outputTokens ?? 0,
+    unsettled: p.unsettled ?? 0,
+    unsettledReservedUsd: reservedMicro / 1_000_000,
+    settledCostUsd: settledCostUsd(p.costMicroUsd ?? 0, p.reservations),
     missing: false,
+  };
+}
+
+function budgetDeltaOf(before, after, matchesReport) {
+  return {
+    requestsBefore: before.requests,
+    requestsAfter: after.requests,
+    requestDelta: after.requests - before.requests,
+    costBefore: before.costUsd,
+    costAfter: after.costUsd,
+    costDelta: after.costUsd - before.costUsd,
+    settledCostBefore: before.settledCostUsd,
+    settledCostAfter: after.settledCostUsd,
+    settledCostDelta: after.settledCostUsd - before.settledCostUsd,
+    unsettledCountBefore: before.unsettled,
+    unsettledCountAfter: after.unsettled,
+    unsettledReservedUsdBefore: before.unsettledReservedUsd,
+    unsettledReservedUsdAfter: after.unsettledReservedUsd,
+    unsettledReservedDeltaUsd: after.unsettledReservedUsd - before.unsettledReservedUsd,
+    inputTokensBefore: before.inputTokens,
+    inputTokensAfter: after.inputTokens,
+    outputTokensBefore: before.outputTokens,
+    outputTokensAfter: after.outputTokens,
+    matchesReport,
   };
 }
 
@@ -126,13 +173,23 @@ function budgetMatches(after, report) {
 }
 
 function emptyDelta() {
-  return {
-    requestsBefore: 0, requestsAfter: 0, requestDelta: 0,
-    costBefore: 0, costAfter: 0, costDelta: 0,
-    inputTokensBefore: 0, inputTokensAfter: 0,
-    outputTokensBefore: 0, outputTokensAfter: 0,
-    matchesReport: true,
-  };
+  return budgetDeltaOf(
+    { requests: 0, costUsd: 0, inputTokens: 0, outputTokens: 0, unsettled: 0, unsettledReservedUsd: 0, settledCostUsd: 0, missing: true },
+    { requests: 0, costUsd: 0, inputTokens: 0, outputTokens: 0, unsettled: 0, unsettledReservedUsd: 0, settledCostUsd: 0, missing: true },
+    true,
+  );
+}
+
+function preserveLatestAttempt(outDir, stem) {
+  const latestJson = join(outDir, `${stem}.json`);
+  if (!existsSync(latestJson)) return null;
+  let n = 1;
+  while (existsSync(join(outDir, `${stem}-attempt-${n}.json`))) n += 1;
+  const attemptStem = `${stem}-attempt-${n}`;
+  copyFileSync(latestJson, join(outDir, `${attemptStem}.json`));
+  const latestMd = join(outDir, `${stem}.md`);
+  if (existsSync(latestMd)) copyFileSync(latestMd, join(outDir, `${attemptStem}.md`));
+  return attemptStem;
 }
 
 function writeReport(outDir, report, stem) {
@@ -141,9 +198,26 @@ function writeReport(outDir, report, stem) {
     ...report,
     evidenceSummary: redact(report.evidenceSummary),
     failureReason: report.failureReason ? redact(report.failureReason) : null,
+    apiError: report.apiError
+      ? {
+        ...report.apiError,
+        message: redact(report.apiError.message),
+        ...(report.apiError.detail ? { detail: redact(report.apiError.detail) } : {}),
+      }
+      : null,
   };
   const name = stem ?? `${safe.scenario}-${safe.mode}`;
+  preserveLatestAttempt(outDir, name);
   writeFileSync(join(outDir, `${name}.json`), `${JSON.stringify(safe, null, 2)}\n`, { mode: 0o600 });
+  const mdApi = safe.apiError
+    ? [
+      `- API HTTP: ${safe.apiError.status ?? '없음'}`,
+      `- API 코드: ${safe.apiError.code ?? '없음'}`,
+      `- API param: ${safe.apiError.param ?? '없음'}`,
+      `- API 요청 ID: ${safe.apiError.requestId ?? '없음'}`,
+      `- API 상세: ${safe.apiError.detail ?? '없음'}`,
+    ]
+    : [];
   writeFileSync(join(outDir, `${name}.md`), [
     `# M2 LIVE ${safe.scenario} ${safe.mode}`,
     '',
@@ -151,12 +225,15 @@ function writeReport(outDir, report, stem) {
     `- 실제 요청 수: ${safe.requests}`,
     `- 입력 토큰: ${safe.inputTokens}`,
     `- 출력 토큰: ${safe.outputTokens}`,
-    `- 비용: $${Number(safe.costUsd).toFixed(6)}`,
+    `- 비용(누적 차이, 정산+예약): $${Number(safe.costUsd).toFixed(6)}`,
+    `- 정산된 비용 차이: $${Number(safe.budgetDelta.settledCostDelta ?? 0).toFixed(6)}`,
+    `- 미정산 예약 잔액(종료 시점): $${Number(safe.budgetDelta.unsettledReservedUsdAfter ?? 0).toFixed(6)} (건수 ${safe.budgetDelta.unsettledCountAfter ?? 0})`,
     `- 모델 호출: ${safe.modelCalls}`,
     `- 도구 호출: ${safe.toolCalls}`,
     `- 도구: ${(safe.toolsUsed ?? []).join(', ') || '없음'}`,
     `- 근거: ${safe.evidenceSummary}`,
     `- 실패 사유: ${safe.failureReason ?? '없음'}`,
+    ...mdApi,
     `- Electron 종료: ${safe.electronExited ? '예' : '아니오'}`,
     `- 종료 후 게이트 닫힘: ${safe.gateClosedAfter ? '예' : '아니오'}`,
     `- M1 예산 불변: ${safe.m1BudgetUnchanged ? '예' : '아니오'}`,
@@ -182,6 +259,7 @@ function blockedReport(scenario, reason, verdict = 'BLOCKED') {
     toolsUsed: [],
     evidenceSummary: reason,
     failureReason: reason,
+    apiError: null,
     electronExited: true,
     gateClosedAfter: false,
     m1BudgetUnchanged: true,
@@ -374,23 +452,12 @@ async function main() {
       toolsUsed: answer.toolsUsed ?? [],
       evidenceSummary: judged.summary,
       failureReason: answer.failureReason,
+      apiError: answer.apiError ?? null,
       electronExited: false,
       gateClosedAfter: false,
       m1BudgetUnchanged: sameSnapshot(m1Before),
       m2BudgetAccumulated: false,
-      budgetDelta: {
-        requestsBefore: before.requests,
-        requestsAfter: after.requests,
-        requestDelta,
-        costBefore: before.costUsd,
-        costAfter: after.costUsd,
-        costDelta,
-        inputTokensBefore: before.inputTokens,
-        inputTokensAfter: after.inputTokens,
-        outputTokensBefore: before.outputTokens,
-        outputTokensAfter: after.outputTokens,
-        matchesReport: mode === 'live' ? requestDelta === paid : requestDelta === 0 && paid === 0,
-      },
+      budgetDelta: budgetDeltaOf(before, after, mode === 'live' ? requestDelta === paid : requestDelta === 0 && paid === 0),
       paidCalls: paid,
       maxModelCalls: M2_SCENARIO_MAX[scenario],
     };
@@ -408,19 +475,8 @@ async function main() {
       inputTokens: after.inputTokens - before.inputTokens,
       outputTokens: after.outputTokens - before.outputTokens,
       costUsd: mode === 'live' ? after.costUsd - before.costUsd : 0,
-      budgetDelta: {
-        ...emptyDelta(),
-        requestsBefore: before.requests,
-        requestsAfter: after.requests,
-        requestDelta: after.requests - before.requests,
-        costBefore: before.costUsd,
-        costAfter: after.costUsd,
-        costDelta: after.costUsd - before.costUsd,
-        inputTokensBefore: before.inputTokens,
-        inputTokensAfter: after.inputTokens,
-        outputTokensBefore: before.outputTokens,
-        outputTokensAfter: after.outputTokens,
-      },
+      budgetDelta: budgetDeltaOf(before, after, true),
+      apiError: null,
       m1BudgetUnchanged: sameSnapshot(m1Before),
     };
     try { session?.close(); } catch { /* 종료 보고를 남긴다 */ }

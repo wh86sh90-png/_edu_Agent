@@ -3,7 +3,8 @@
 - 작성: 2026-12-31 (KST)
 - 기준: main `28297adc4b5b9782839c3448e3a06b5a4cb30bbe`. 같은 커밋의 main CI [52877624882](https://github.com/wh86sh90-png/_edu_Agent/actions/runs/52877624882)는 2026-12-31 10:24 KST에 통과했다.
 - 범위: 기존 OpenAI API Key로 실제 모델과 **모의 연수기관**을 연결할 준비를 한다. 이 문서 작성 중 유료 API 호출은 0회다. 실제 기관 접속, 실제 로그인, 수강 신청은 하지 않았다.
-- 상태: 준비. LIVE 실측은 별도 승인 전이며 NOT TESTED다.
+- 상태: MacBook LIVE L1 1차 실측은 2026-01-01 사용자 보고 FAIL(`32a84b63`). 원인은 M2 엔진이 `providerState`를 버려 2차 Responses API에서 `call_id`가 끊긴 것. 재실측 전까지 L1 LIVE는 PASS가 아니다.
+- MacBook LIVE L2~L16·실기관·실로그인·수강 신청: 여전히 BLOCKED / NOT TESTED.
 - MacBook MOCK: 사용자가 기준 커밋 `fa6840221c3ab70b8dc294ce04982da300a15a92`에서 L1~L4 PASS, 실제 API 호출 0, 비용 0을 보고했다. 이 결과는 사용자 보고다.
 - 이후 보완 커밋은 그 MacBook MOCK을 다시 실행한 결과가 아니다.
 - 다음 LIVE 실측 대상: 모의 기관 LIVE L1만. 최대 4회, 예상 최대 비용 $0.0048.

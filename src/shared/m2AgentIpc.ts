@@ -62,11 +62,22 @@ export interface EducationAgentEvidence {
   browserProgressIsReference: true;
 }
 
+/** M2 LIVE 보고서에 담기는 공급사 API 오류 요약(비밀값 없음). */
+export interface EducationAgentApiError {
+  status?: number;
+  code?: string;
+  param?: string;
+  requestId?: string;
+  detail?: string;
+  message: string;
+}
+
 export interface EducationAgentAnswer {
   taskId: string | null;
   status: EducationAgentStatus;
   summary: string;
   failureReason: string | null;
+  apiError?: EducationAgentApiError | null;
   evidence: EducationAgentEvidence | null;
   modelCalls: number;
   toolCalls: number;
