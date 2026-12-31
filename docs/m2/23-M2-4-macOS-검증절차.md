@@ -7,9 +7,9 @@
 - 브랜치: `cursor/m2-4-ai-edu-link-impl-c836`
 - 기준 커밋: `3eaecec4d7403f78821df86474828e1ee8c7892b`
 - MacBook 실측: PASS. 사용자가 2026-12-31 (KST)에 보고한 사실이다. 에이전트가 MacBook에서 다시 실행한 결과가 아니다.
-- 병합: 사용자가 MacBook 실측을 완료하고 병합을 승인했다. 이 문서 기록 시점에는 아직 병합하지 않았다.
-- 이 문서 커밋은 검증 기준 커밋 `3eaecec4d7403f78821df86474828e1ee8c7892b` 이후다. 기준 커밋의 코드를 다시 실측한 결과가 아니다.
-- merge SHA와 병합 후 main CI: 병합 후 기록
+- 병합: 사용자가 MacBook 실측을 완료하고 병합을 승인했다. MacBook 결과는 사용자가 2026-12-31 (KST)에 보고한 사실이다.
+- 문서 커밋 `a9297f8d048ee6cba450903e9905db2932cc6559`는 검증 기준 커밋 이후다. 기준 커밋의 코드를 다시 실측한 결과가 아니다.
+- M2-4 완료: PR #25 merge commit `28297adc4b5b9782839c3448e3a06b5a4cb30bbe`. 병합 후 main CI verify 통과. https://github.com/wh86sh90-png/_edu_Agent/actions/runs/52877624882
 
 ## 1. 한 명령 자동 검증
 
@@ -60,8 +60,8 @@ npm run m2:mac-agent-verify
 | 실제 계정 로그인 | BLOCKED |
 | 유료 API 호출 | BLOCKED |
 | 실제 수강 신청 | BLOCKED |
-| 병합 | 사용자 승인. 이 기록 시점에는 아직 하지 않음 |
-| merge SHA | 병합 후 기록 |
-| main CI | 병합 후 기록 |
+| 병합 | 사용자 승인 후 merge commit. PR #25 병합 커밋 `28297adc4b5b9782839c3448e3a06b5a4cb30bbe` |
+| main CI | 통과. https://github.com/wh86sh90-png/_edu_Agent/actions/runs/52877624882 |
+| M2-4 | 완료 |
 
 Linux Cloud VM 결과는 [22-M2-4-모의검증.md](./22-M2-4-모의검증.md)에 적는다. 실제 기관 단계는 [21-M2-4-남은-BLOCKED.md](./21-M2-4-남은-BLOCKED.md)에 남긴다.
