@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -63,6 +63,7 @@ describe('M2 MOCK 과 LIVE ledger 분리', () => {
     expect(existsSync(join(outDir, 'ledger-mock.json'))).toBe(true);
 
     const liveBudget = join(dir, 'lab', 'temp-live-budget.json');
+    const liveLedgerPath = join(dir, 'lab', 'm2-live-run-ledger.json');
     const live = await runM2LiveScenario({
       live: true,
       scenario: 'L1',
@@ -74,33 +75,117 @@ describe('M2 MOCK 과 LIVE ledger 분리', () => {
       m2BudgetPath: liveBudget,
       openAiBaseUrl: server.baseUrl,
       loadKey: async () => server.expectedKey,
+      liveLedgerPath,
     });
     expect(live.verdict).toBe('PASS');
     expect(live.requests).toBeGreaterThan(0);
+    expect(live.paidCalls).toBeGreaterThan(0);
     expect(live.costUsd).toBeGreaterThan(0);
     expect(live.m1BudgetUnchanged).toBe(true);
     expect(live.m2BudgetAccumulated).toBe(true);
     expect(live.electronExited).toBe(true);
     expect(live.gateClosedAfter).toBe(true);
-    expect(existsSync(join(outDir, 'ledger-live.json'))).toBe(true);
+    expect(live.budgetDelta.matchesReport).toBe(true);
+    expect(existsSync(liveLedgerPath)).toBe(true);
+    expect(existsSync(join(outDir, 'ledger-live.json'))).toBe(false);
     expect(server.hosts.every((host) => host.startsWith('127.0.0.1'))).toBe(true);
+    const finalBudget = JSON.parse(readFileSync(liveBudget, 'utf8')) as { requests: number; inputTokens: number; outputTokens: number; costMicroUsd: number };
+    expect(finalBudget.requests).toBe(live.budgetDelta.requestsAfter);
+    expect(finalBudget.inputTokens).toBe(live.budgetDelta.inputTokensAfter);
+    expect(finalBudget.outputTokens).toBe(live.budgetDelta.outputTokensAfter);
+    expect(finalBudget.costMicroUsd).toBe(Math.round(live.budgetDelta.costAfter * 1_000_000));
+    expect(live.requests).toBe(live.budgetDelta.requestDelta);
+    expect(live.inputTokens).toBe(live.budgetDelta.inputTokensAfter - live.budgetDelta.inputTokensBefore);
+    expect(live.outputTokens).toBe(live.budgetDelta.outputTokensAfter - live.budgetDelta.outputTokensBefore);
 
+    const otherOut = join(dir, 'out-other');
     await expect(runM2LiveScenario({
       live: true,
       scenario: 'L1',
       workDir: join(dir, 'live-work-2'),
-      outDir,
+      outDir: otherOut,
       platform: 'darwin',
       env: LIVE_ENV,
       m2BudgetPath: liveBudget,
       openAiBaseUrl: server.baseUrl,
+      liveLedgerPath,
       loadKey: async () => {
         throw new Error('중복 LIVE 에서 키를 읽으면 안 됩니다');
       },
     })).rejects.toThrow(/다시 실행하지/);
-    expect(existsSync(join(outDir, 'L1-live-refused.json'))).toBe(true);
-    const refused = JSON.parse(readFileSync(join(outDir, 'L1-live-refused.json'), 'utf8')) as { verdict: string; paidCalls: number };
+    expect(existsSync(join(otherOut, 'L1-live-refused.json'))).toBe(true);
+    const refused = JSON.parse(readFileSync(join(otherOut, 'L1-live-refused.json'), 'utf8')) as { verdict: string; paidCalls: number };
     expect(refused.verdict).toBe('BLOCKED');
     expect(refused.paidCalls).toBe(0);
+  });
+
+  it('LIVE FAIL 이후에도 재실행 승인 없이는 다시 실행하지 않는다', async () => {
+    const liveLedgerPath = join(dir, 'lab', 'm2-live-run-ledger.json');
+    const liveBudget = join(dir, 'lab', 'temp-live-budget.json');
+    await runM2LiveScenario({
+      live: true,
+      scenario: 'L1',
+      workDir: join(dir, 'live-fail'),
+      outDir: join(dir, 'out-fail'),
+      platform: 'darwin',
+      env: LIVE_ENV,
+      m1BudgetPath: realM1,
+      m2BudgetPath: liveBudget,
+      openAiBaseUrl: server.baseUrl,
+      liveLedgerPath,
+      loadKey: async () => 'wrong-key-000000000000000000',
+    }).catch(() => undefined);
+    const failed = JSON.parse(readFileSync(join(dir, 'out-fail', 'L1-live.json'), 'utf8')) as { verdict: string };
+    expect(failed.verdict).toBe('FAIL');
+    const ledger = JSON.parse(readFileSync(liveLedgerPath, 'utf8')) as { done: string[] };
+    expect(ledger.done).toContain('L1');
+    await expect(runM2LiveScenario({
+      live: true,
+      scenario: 'L1',
+      workDir: join(dir, 'live-fail-2'),
+      outDir: join(dir, 'out-fail-2'),
+      platform: 'darwin',
+      env: LIVE_ENV,
+      m2BudgetPath: liveBudget,
+      openAiBaseUrl: server.baseUrl,
+      liveLedgerPath,
+      loadKey: async () => {
+        throw new Error('FAIL 이후 재실행에서 키를 읽으면 안 됩니다');
+      },
+    })).rejects.toThrow(/다시 실행하지/);
+  });
+
+  it('LIVE 잠금이 있으면 동시 실행을 호출 전에 거부한다', async () => {
+    const liveLedgerPath = join(dir, 'lab', 'm2-live-run-ledger.json');
+    mkdirSync(join(dir, 'lab'), { recursive: true });
+    writeFileSync(`${liveLedgerPath}.lock`, '');
+    await expect(runM2LiveScenario({
+      live: true,
+      scenario: 'L1',
+      workDir: join(dir, 'live-lock'),
+      outDir: join(dir, 'out-lock'),
+      platform: 'darwin',
+      env: LIVE_ENV,
+      liveLedgerPath,
+      loadKey: async () => {
+        throw new Error('잠긴 LIVE 에서 키를 읽으면 안 됩니다');
+      },
+    })).rejects.toThrow(/이미 실행 중/);
+    expect(server.requests).toBe(0);
+  });
+
+  it('LIVE L2 는 이번 실측 대상이 아니라 호출 전에 거부한다', async () => {
+    await expect(runM2LiveScenario({
+      live: true,
+      scenario: 'L2',
+      workDir: dir,
+      outDir: join(dir, 'out-l2'),
+      platform: 'darwin',
+      env: { ...LIVE_ENV, AI_LAB_ALLOW_M2_SCENARIO: 'USER_APPROVED_COST:L2' },
+      loadKey: async () => {
+        throw new Error('L2 LIVE 에서 키를 읽으면 안 됩니다');
+      },
+    })).rejects.toThrow(/L1/);
+    expect(server.requests).toBe(0);
   });
 });

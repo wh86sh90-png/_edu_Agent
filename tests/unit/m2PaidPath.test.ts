@@ -58,9 +58,9 @@ describe('M2 유료 경로 직접 진입 제한', () => {
         return server.expectedKey;
       },
     });
-    await expect(consume(client)).rejects.toThrow(/잠겨|시나리오|게이트|승인|MacBook|L1~L4|상한|하나만/);
+    await expect(consume(client)).rejects.toThrow(/잠겨|시나리오|게이트|승인|MacBook|L1~L4|L1|상한|하나만/);
     expect(binding.allowed()).toBe(false);
-    expect(() => binding.client()).toThrow(/잠겨|시나리오|게이트|승인|MacBook|L1~L4|상한|하나만/);
+    expect(() => binding.client()).toThrow(/잠겨|시나리오|게이트|승인|MacBook|L1~L4|L1|상한|하나만/);
     expect(keyReads).toBe(0);
     expect(server.requests).toBe(before);
     expect(existsSync(budgetFile)).toBe(false);
@@ -78,6 +78,16 @@ describe('M2 유료 경로 직접 진입 제한', () => {
 
   it('리눅스에서는 게이트가 있어도 유료 클라이언트가 호출하지 않는다', async () => {
     await attempt({ env: OPEN_ENV, platform: 'linux' });
+  });
+
+  it('L2 LIVE 는 유료 경로에서 거부한다', async () => {
+    await attempt({
+      env: {
+        ...OPEN_ENV,
+        AI_LAB_ALLOW_M2_SCENARIO: 'USER_APPROVED_COST:L2',
+        AI_LAB_M2_LIVE_SCENARIO: 'L2',
+      },
+    });
   });
 
   it('L5 는 유료 경로에서 거부한다', async () => {

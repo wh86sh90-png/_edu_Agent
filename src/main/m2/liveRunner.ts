@@ -1,14 +1,17 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { M2EducationAgentRuntime } from './agent/runtime';
 import { createM2LiveBinding, probeM2PaidPathClosed } from './agent/live';
 import { M2AppBrowserRuntime } from './browser/appRuntime';
 import { createM2Budget, M2_BUDGET_FILE } from './budget';
 import {
+  assertCurrentLiveScenario,
   assertLiveAllowed,
   assertM2PaidPath,
   assertPlanBudget,
   assertSingleScenario,
+  livePassAllowed,
+  liveRerunApproved,
   M2_SCENARIO_PLAN,
   scenarioLimits,
   type M2FirstLiveScenarioId,
@@ -30,6 +33,7 @@ export interface M2LiveRunOptions {
   m1BudgetPath?: string;
   m2BudgetPath?: string;
   openAiBaseUrl?: string;
+  liveLedgerPath?: string;
 }
 
 interface BudgetSnap {
@@ -51,19 +55,52 @@ function readBudget(path: string): BudgetSnap {
   return { requests: p.requests, costUsd: p.costMicroUsd / 1_000_000, inputTokens: p.inputTokens, outputTokens: p.outputTokens, missing: false };
 }
 
-function ledgerPath(outDir: string, mode: 'mock' | 'live'): string {
-  return join(outDir, `ledger-${mode}.json`);
+function ledgerPath(opts: M2LiveRunOptions, mode: 'mock' | 'live'): string {
+  if (mode === 'live') return opts.liveLedgerPath ?? join(opts.workDir, 'lab', 'm2-live-run-ledger.json');
+  return join(opts.outDir, 'ledger-mock.json');
 }
 
-function readLedger(outDir: string, mode: 'mock' | 'live'): ModeLedger {
-  const path = ledgerPath(outDir, mode);
+function readLedger(opts: M2LiveRunOptions, mode: 'mock' | 'live'): ModeLedger {
+  const path = ledgerPath(opts, mode);
   if (!existsSync(path)) return { running: null, done: [] };
   return JSON.parse(readFileSync(path, 'utf8')) as ModeLedger;
 }
 
-function writeLedger(outDir: string, mode: 'mock' | 'live', ledger: ModeLedger): void {
-  mkdirSync(outDir, { recursive: true });
-  writeFileSync(ledgerPath(outDir, mode), `${JSON.stringify(ledger, null, 2)}\n`, { mode: 0o600 });
+function writeLedger(opts: M2LiveRunOptions, mode: 'mock' | 'live', ledger: ModeLedger): void {
+  const path = ledgerPath(opts, mode);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `${JSON.stringify(ledger, null, 2)}\n`, { mode: 0o600 });
+}
+
+function acquireLiveLock(opts: M2LiveRunOptions): string {
+  const lock = `${ledgerPath(opts, 'live')}.lock`;
+  mkdirSync(dirname(lock), { recursive: true });
+  try {
+    closeSync(openSync(lock, 'wx'));
+  } catch {
+    throw new Error('이미 실행 중인 시나리오가 있습니다');
+  }
+  return lock;
+}
+
+function releaseLiveLock(lock: string | null): void {
+  if (!lock) return;
+  try { unlinkSync(lock); } catch { /* 잠금 파일이 없어도 보고는 남긴다 */ }
+}
+
+function budgetMatches(after: BudgetSnap, report: M2LiveReport, live: boolean): boolean {
+  const delta = report.budgetDelta;
+  const requestsOk = after.requests === delta.requestsAfter && delta.requestDelta === after.requests - delta.requestsBefore;
+  const tokensOk = after.inputTokens === delta.inputTokensAfter
+    && after.outputTokens === delta.outputTokensAfter
+    && report.inputTokens === delta.inputTokensAfter - delta.inputTokensBefore
+    && report.outputTokens === delta.outputTokensAfter - delta.outputTokensBefore;
+  const costOk = Math.round(after.costUsd * 1_000_000) === Math.round(delta.costAfter * 1_000_000)
+    && Math.round(delta.costDelta * 1_000_000) === Math.round((delta.costAfter - delta.costBefore) * 1_000_000);
+  const reportOk = live
+    ? report.requests === delta.requestDelta && Math.round(report.costUsd * 1_000_000) === Math.round(delta.costDelta * 1_000_000)
+    : report.requests === 0 && report.costUsd === 0 && delta.requestDelta === 0;
+  return requestsOk && tokensOk && costOk && reportOk;
 }
 
 function snap(path: string | undefined): Buffer | null | undefined {
@@ -117,16 +154,31 @@ export async function runM2LiveScenario(opts: M2LiveRunOptions): Promise<M2LiveR
   let scenario: M2FirstLiveScenarioId;
   try {
     scenario = assertSingleScenario(opts.scenario);
+    if (opts.live) scenario = assertCurrentLiveScenario(scenario);
     assertLiveAllowed({ live: opts.live, platform, env, scenario });
     if (opts.live) assertM2PaidPath({ env: { ...env, AI_LAB_M2_LIVE_SCENARIO: scenario }, platform });
   } catch (e) {
     return finishBlocked(opts, mode, e instanceof Error ? e.message : String(e));
   }
 
-  const ledger = readLedger(opts.outDir, mode);
-  if (ledger.running) return finishBlocked(opts, mode, '이미 실행 중인 시나리오가 있습니다');
-  if (ledger.done.includes(scenario)) return finishBlocked(opts, mode, `시나리오 ${scenario} 는 이미 끝나 다시 실행하지 않습니다`);
-  writeLedger(opts.outDir, mode, { running: scenario, done: ledger.done });
+  let liveLock: string | null = null;
+  if (opts.live) {
+    try {
+      liveLock = acquireLiveLock(opts);
+    } catch (e) {
+      return finishBlocked(opts, mode, e instanceof Error ? e.message : String(e));
+    }
+  }
+  const ledger = readLedger(opts, mode);
+  if (ledger.running) {
+    releaseLiveLock(liveLock);
+    return finishBlocked(opts, mode, '이미 실행 중인 시나리오가 있습니다');
+  }
+  if (ledger.done.includes(scenario) && !(opts.live && liveRerunApproved(env, scenario))) {
+    releaseLiveLock(liveLock);
+    return finishBlocked(opts, mode, `시나리오 ${scenario} 는 이미 끝나 다시 실행하지 않습니다`);
+  }
+  writeLedger(opts, mode, { running: scenario, done: ledger.done });
 
   const m1Before = snap(opts.m1BudgetPath);
   const realM2Before = snap(opts.m2BudgetPath);
@@ -135,7 +187,8 @@ export async function runM2LiveScenario(opts: M2LiveRunOptions): Promise<M2LiveR
   try {
     assertPlanBudget(before);
   } catch (e) {
-    writeLedger(opts.outDir, mode, { running: null, done: ledger.done });
+    writeLedger(opts, mode, { running: null, done: ledger.done });
+    releaseLiveLock(liveLock);
     return finishBlocked(opts, mode, e instanceof Error ? e.message : String(e), 'FAIL');
   }
 
@@ -187,13 +240,18 @@ export async function runM2LiveScenario(opts: M2LiveRunOptions): Promise<M2LiveR
     const mockRealM2Unchanged = !opts.live ? sameSnap(opts.m2BudgetPath, realM2Before) : true;
     const mockBudgetOk = requestDelta === 0 && mockRealM2Unchanged;
     const m2BudgetAccumulated = opts.live
-      ? after.requests >= before.requests && after.costUsd >= before.costUsd && (paid === 0 || (requestDelta > 0 && costDelta > 0))
+      ? after.requests >= before.requests && after.costUsd >= before.costUsd && requestDelta > 0 && costDelta > 0
       : false;
     const gateClosedAfter = await probeM2PaidPathClosed(createM2Budget(join(opts.workDir, 'lab', 'gate-probe-budget.json')));
+    const livePaidOk = !opts.live || livePassAllowed({ paidCalls: paid, modelCalls: answer.modelCalls, scenario });
+    if (opts.live && judged.verdict === 'PASS' && !livePaidOk) {
+      judged.verdict = 'FAIL';
+      judged.summary = paid < 1 ? 'LIVE PASS 는 유료 호출이 1회 이상이어야 합니다' : 'LIVE 호출이 시나리오 상한을 넘었습니다';
+    }
     report = {
       scenario,
       mode,
-      verdict: delta.matchesReport && m1BudgetUnchanged && (opts.live ? m2BudgetAccumulated : mockBudgetOk) && gateClosedAfter ? judged.verdict : 'FAIL',
+      verdict: delta.matchesReport && m1BudgetUnchanged && (opts.live ? m2BudgetAccumulated && livePaidOk : mockBudgetOk) && gateClosedAfter ? judged.verdict : 'FAIL',
       requests: opts.live ? requestDelta : 0,
       inputTokens: after.inputTokens - before.inputTokens,
       outputTokens: after.outputTokens - before.outputTokens,
@@ -213,8 +271,15 @@ export async function runM2LiveScenario(opts: M2LiveRunOptions): Promise<M2LiveR
     if (!m1BudgetUnchanged) report.evidenceSummary = 'M1 예산 파일이 바뀌었습니다';
     if (opts.live && !m2BudgetAccumulated) report.evidenceSummary = 'M2 예산이 누적되지 않았거나 초기화되었습니다';
     if (!opts.live && !mockBudgetOk) report.evidenceSummary = 'MOCK 실행이 실제 M2 누적 예산을 바꿨습니다';
+    const finalBudget = readBudget(budgetFile);
+    if (!budgetMatches(finalBudget, report, opts.live)) {
+      report.verdict = 'FAIL';
+      report.evidenceSummary = '최종 예산 파일과 보고서 누적값이 일치하지 않습니다';
+      report.budgetDelta.matchesReport = false;
+    }
     writeM2LiveReport(opts.outDir, report);
-    writeLedger(opts.outDir, mode, { running: null, done: report.verdict === 'PASS' ? [...ledger.done, scenario] : ledger.done });
+    const attempted = opts.live || report.verdict === 'PASS';
+    writeLedger(opts, mode, { running: null, done: attempted ? [...new Set([...ledger.done, scenario])] : ledger.done });
     return report;
   } catch (e) {
     const after = readBudget(budgetFile);
@@ -244,11 +309,17 @@ export async function runM2LiveScenario(opts: M2LiveRunOptions): Promise<M2LiveR
         matchesReport: true,
       },
     };
+    const finalBudget = readBudget(budgetFile);
+    if (!budgetMatches(finalBudget, report, opts.live)) {
+      report.evidenceSummary = '최종 예산 파일과 보고서 누적값이 일치하지 않습니다';
+      report.budgetDelta.matchesReport = false;
+    }
     writeM2LiveReport(opts.outDir, report);
-    writeLedger(opts.outDir, mode, { running: null, done: ledger.done });
+    writeLedger(opts, mode, { running: null, done: opts.live ? [...new Set([...ledger.done, scenario])] : ledger.done });
     throw e;
   } finally {
     agent.clear(11);
     await browser.stopAll().catch(() => undefined);
+    releaseLiveLock(liveLock);
   }
 }

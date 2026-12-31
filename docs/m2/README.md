@@ -23,5 +23,11 @@
 - [M2-4 남은 BLOCKED](./21-M2-4-남은-BLOCKED.md): 실제 기관 접속, 유료 API, 실제 수강 신청은 별도 승인 전까지 BLOCKED. MacBook M2-4 실측은 사용자 보고 PASS로 기록한다.
 - [M2-4 모의 검증](./22-M2-4-모의검증.md): Linux 모의 검증 결과. MacBook 결과와 구분한다. MacBook PASS는 사용자 보고다.
 - [M2-4 MacBook 검증 절차](./23-M2-4-macOS-검증절차.md): `npm run m2:mac-agent-verify` 한 명령. 사용자가 기준 커밋 `3eaecec4d7403f78821df86474828e1ee8c7892b`에서 실측을 통과했다고 2026-12-31 (KST)에 보고했고, 병합을 승인했다.
+- [M2 LIVE 실측 준비](./24-M2-LIVE-실측준비.md): 닫힌 게이트, 모의 기관, LIVE L1 준비. 유료 호출은 별도 승인 전이다.
+- [M2 LIVE 검증 계획](./25-M2-LIVE-검증계획.md): 시나리오별 호출 상한과 예상 비용. LIVE 결과는 NOT TESTED다.
+- [M2 LIVE 승인 후 절차](./26-M2-LIVE-승인후-절차.md): 별도 승인 후에만 쓰는 LIVE L1 명령.
+- [M2 LIVE 검증 매트릭스](./27-M2-LIVE-검증매트릭스.md): Linux와 사용자 MacBook 결과를 구분한다. MacBook MOCK L1~L4는 사용자가 기준 커밋 `fa6840221c3ab70b8dc294ce04982da300a15a92`에서 PASS를 보고했다. LIVE L1~L4는 NOT TESTED, 실제 기관 접속과 실제 수강 신청은 BLOCKED다.
+
+M2 LIVE 준비는 PR #27에서 진행 중이다. 사용자가 MacBook에서 기준 커밋 `fa6840221c3ab70b8dc294ce04982da300a15a92`의 MOCK L1~L4 PASS, 실제 API 호출 0, 비용 0을 보고했다. 이 결과는 사용자 보고이며 에이전트가 MacBook에서 다시 실행한 결과가 아니다. 이후 보완 커밋은 그 결과를 기록하며 MacBook 재실측이 아니다. 다음 LIVE 실측 대상은 모의 기관 LIVE L1뿐이다. LIVE L1~L4는 아직 NOT TESTED다. 실제 기관 접속과 실제 수강 신청은 BLOCKED다. PR #27은 병합하지 않았다.
 
 M2-1 현재 구현과 스키마 3은 유지한다. 이후 실제 기관 결과는 이 내부 관리로 받는다. M2-3은 모의 기관에서 앱과 브라우저를 연결했고 완료했다. M2-4는 모의 기관에서 자연어 필수교육 조회를 연결했고 완료했다. MacBook 실측은 사용자가 기준 커밋 `3eaecec4d7403f78821df86474828e1ee8c7892b`에서 통과를 보고했다. 이후 문서 커밋은 그 결과를 기록하며 새로운 MacBook 재실측이 아니다. PR #25 merge commit은 `28297adc4b5b9782839c3448e3a06b5a4cb30bbe`이다. 병합 후 main CI verify가 통과했다. https://github.com/wh86sh90-png/_edu_Agent/actions/runs/52877624882 화면 개선은 M3 항목으로 기록한다. 실제 기관 접속, 유료 API 호출, 실제 수강 신청은 별도 승인 전까지 보류한다. M1 API Key, 누적 예산, 기존 데이터, 검증 이력은 유지한다.

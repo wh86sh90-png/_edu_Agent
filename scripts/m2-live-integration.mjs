@@ -1,7 +1,7 @@
 // M2 LIVE 개별 시나리오 실행. 기본은 닫힌 게이트의 모의 실행.
-// LIVE 는 --live, MacBook, 두 게이트, 시나리오 승인이 모두 있을 때만 연다.
+// LIVE 는 --live, MacBook, 두 게이트, L1 시나리오 승인이 모두 있을 때만 연다.
 // 사용: npm run build && npm run m2:live-integration -- --scenario=L1
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import {
@@ -19,10 +19,13 @@ import {
   M2_SCENARIO_REQUEST,
   M2_SESSION_MAX_COST_USD,
   M2_SESSION_MAX_REQUESTS,
+  assertCurrentLiveScenario,
   assertLiveAllowed,
   assertSingleScenario,
   assertTestMockOpenAi,
   ledgerName,
+  livePassAllowed,
+  liveRerunApproved,
   parseArgs,
   probePaidPathClosed,
 } from './m2-live-plan.mjs';
@@ -30,6 +33,7 @@ import {
 const ROOT = join(dirname(new URL(import.meta.url).pathname), '..');
 const args = parseArgs(process.argv.slice(2));
 const mode = args.live ? 'live' : 'mock';
+let liveLock = null;
 const SECRETISH = /(sk-[A-Za-z0-9_-]{8,}|mock-portal-pass-|mock-learner-pass|Bearer\s+\S+)/gi;
 
 function redact(text) {
@@ -65,15 +69,60 @@ function readBudget(path) {
   };
 }
 
+function liveLedgerFile() {
+  if (process.env.AI_LAB_M2_TEST_HARNESS === '1') {
+    const path = process.env.AI_LAB_M2_LIVE_LEDGER_PATH;
+    if (!path) throw new Error('시험용 LIVE 기록 경로가 필요합니다');
+    return path;
+  }
+  return join(realUserDataDir(), 'lab', 'm2-live-run-ledger.json');
+}
+
+function ledgerFile(outDir) {
+  return mode === 'live' ? liveLedgerFile() : join(outDir, ledgerName(mode));
+}
+
 function readLedger(outDir) {
-  const path = join(outDir, ledgerName(mode));
+  const path = ledgerFile(outDir);
   if (!existsSync(path)) return { running: null, done: [] };
   return JSON.parse(readFileSync(path, 'utf8'));
 }
 
 function writeLedger(outDir, ledger) {
-  mkdirSync(outDir, { recursive: true });
-  writeFileSync(join(outDir, ledgerName(mode)), `${JSON.stringify(ledger, null, 2)}\n`, { mode: 0o600 });
+  const path = ledgerFile(outDir);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `${JSON.stringify(ledger, null, 2)}\n`, { mode: 0o600 });
+}
+
+function acquireLiveLock() {
+  const lock = `${liveLedgerFile()}.lock`;
+  mkdirSync(dirname(lock), { recursive: true });
+  try {
+    closeSync(openSync(lock, 'wx'));
+  } catch {
+    throw new Error('이미 실행 중인 시나리오가 있습니다');
+  }
+  return lock;
+}
+
+function releaseLiveLock(lock) {
+  if (!lock) return;
+  try { unlinkSync(lock); } catch { /* 잠금 파일이 없어도 보고는 남긴다 */ }
+}
+
+function budgetMatches(after, report) {
+  const delta = report.budgetDelta;
+  const requestsOk = after.requests === delta.requestsAfter && delta.requestDelta === after.requests - delta.requestsBefore;
+  const tokensOk = after.inputTokens === delta.inputTokensAfter
+    && after.outputTokens === delta.outputTokensAfter
+    && report.inputTokens === delta.inputTokensAfter - delta.inputTokensBefore
+    && report.outputTokens === delta.outputTokensAfter - delta.outputTokensBefore;
+  const costOk = Math.round(after.costUsd * 1_000_000) === Math.round(delta.costAfter * 1_000_000)
+    && Math.round(delta.costDelta * 1_000_000) === Math.round((delta.costAfter - delta.costBefore) * 1_000_000);
+  const reportOk = mode === 'live'
+    ? report.requests === delta.requestDelta && Math.round(report.costUsd * 1_000_000) === Math.round(delta.costDelta * 1_000_000)
+    : report.requests === 0 && report.costUsd === 0 && delta.requestDelta === 0;
+  return requestsOk && tokensOk && costOk && reportOk;
 }
 
 function emptyDelta() {
@@ -201,6 +250,7 @@ async function main() {
   let testMockOpenAi = '';
   try {
     scenario = assertSingleScenario(args.scenario);
+    if (args.live) scenario = assertCurrentLiveScenario(scenario);
     testMockOpenAi = assertTestMockOpenAi(args.testMockOpenAi);
     if (testMockOpenAi && !args.live) throw new Error('시험용 모의 OpenAI 는 --live 시험 경로에서만 씁니다.');
     if (!testMockOpenAi) assertLiveAllowed({ live: args.live, platform: process.platform, env: process.env, scenario });
@@ -220,9 +270,23 @@ async function main() {
     await refuse(outDir, scenario, '먼저 npm run build 를 실행하세요', 'FAIL');
   }
 
+  if (mode === 'live') {
+    try {
+      liveLock = acquireLiveLock();
+    } catch (e) {
+      await refuse(outDir, scenario, e instanceof Error ? e.message : String(e));
+    }
+  }
+
   const ledger = readLedger(outDir);
-  if (ledger.running) await refuse(outDir, scenario, '이미 실행 중인 시나리오가 있습니다');
-  if (ledger.done.includes(scenario)) await refuse(outDir, scenario, `시나리오 ${scenario} 는 이미 끝나 다시 실행하지 않습니다`);
+  if (ledger.running) {
+    releaseLiveLock(liveLock);
+    await refuse(outDir, scenario, '이미 실행 중인 시나리오가 있습니다');
+  }
+  if (ledger.done.includes(scenario) && !(mode === 'live' && liveRerunApproved(process.env, scenario))) {
+    releaseLiveLock(liveLock);
+    await refuse(outDir, scenario, `시나리오 ${scenario} 는 이미 끝나 다시 실행하지 않습니다`);
+  }
 
   const realDir = realUserDataDir();
   const m1Path = join(realDir, 'lab', 'api-budget.m1-openai.json');
@@ -233,9 +297,11 @@ async function main() {
   const budgetFile = mode === 'live' && !testMockOpenAi ? m2RealPath : join(workDir, 'lab', 'api-budget.m2-openai.json');
   const before = readBudget(budgetFile);
   if (before.requests >= M2_SESSION_MAX_REQUESTS || before.costUsd >= M2_SESSION_MAX_COST_USD) {
+    releaseLiveLock(liveLock);
     await refuse(outDir, scenario, 'M2 세션 상한 120회 또는 $0.20 에 도달해 새 요청을 시작하지 않습니다.', 'FAIL');
   }
   if (before.requests >= M2_PLAN_MAX_REQUESTS || before.costUsd >= M2_PLAN_MAX_COST_USD) {
+    releaseLiveLock(liveLock);
     await refuse(outDir, scenario, 'M2 계획 한도 116회 또는 $0.1392 에 도달해 새 요청을 시작하지 않습니다.', 'FAIL');
   }
 
@@ -329,6 +395,10 @@ async function main() {
       maxModelCalls: M2_SCENARIO_MAX[scenario],
     };
     if (!report.budgetDelta.matchesReport) report.verdict = 'FAIL';
+    if (mode === 'live' && report.verdict === 'PASS' && !livePassAllowed({ paidCalls: paid, modelCalls: answer.modelCalls, scenario })) {
+      report.verdict = 'FAIL';
+      report.evidenceSummary = paid < 1 ? 'LIVE PASS 는 유료 호출이 1회 이상이어야 합니다' : 'LIVE 호출이 시나리오 상한을 넘었습니다';
+    }
     session.close();
   } catch (e) {
     const after = readBudget(budgetFile);
@@ -346,6 +416,10 @@ async function main() {
         costBefore: before.costUsd,
         costAfter: after.costUsd,
         costDelta: after.costUsd - before.costUsd,
+        inputTokensBefore: before.inputTokens,
+        inputTokensAfter: after.inputTokens,
+        outputTokensBefore: before.outputTokens,
+        outputTokensAfter: after.outputTokens,
       },
       m1BudgetUnchanged: sameSnapshot(m1Before),
     };
@@ -389,18 +463,38 @@ async function main() {
     const afterLive = readBudget(m2RealPath);
     report.m2BudgetAccumulated = afterLive.requests >= before.requests
       && afterLive.costUsd >= before.costUsd
-      && (report.paidCalls === 0 || (afterLive.requests > before.requests && afterLive.costUsd > before.costUsd));
+      && report.paidCalls >= 1
+      && afterLive.requests > before.requests
+      && afterLive.costUsd > before.costUsd;
     if (!report.m2BudgetAccumulated) {
       report.verdict = 'FAIL';
       report.evidenceSummary = 'M2 예산이 누적되지 않았거나 초기화되었습니다';
     }
   }
 
-  writeLedger(outDir, { running: null, done: report.verdict === 'PASS' ? [...ledger.done, scenario] : ledger.done });
+  const finalBudget = readBudget(budgetFile);
+  if (!budgetMatches(finalBudget, report)) {
+    report.verdict = 'FAIL';
+    report.evidenceSummary = '최종 예산 파일과 보고서 누적값이 일치하지 않습니다';
+    report.budgetDelta.matchesReport = false;
+  }
+  if (mode === 'live' && report.verdict === 'PASS' && !livePassAllowed({
+    paidCalls: report.paidCalls,
+    modelCalls: report.modelCalls,
+    scenario,
+  })) {
+    report.verdict = 'FAIL';
+    report.evidenceSummary = report.paidCalls < 1 ? 'LIVE PASS 는 유료 호출이 1회 이상이어야 합니다' : 'LIVE 호출이 시나리오 상한을 넘었습니다';
+  }
+
+  const attempted = mode === 'live' || report.verdict === 'PASS';
+  writeLedger(outDir, { running: null, done: attempted ? [...new Set([...ledger.done, scenario])] : ledger.done });
+  releaseLiveLock(liveLock);
   await finish(outDir, report, undefined, report.verdict === 'PASS' ? 0 : 1);
 }
 
 main().catch(async (e) => {
+  releaseLiveLock(liveLock);
   const outDir = args.outDir || join(ROOT, 'reports', 'm2-live');
   try {
     await refuse(outDir, args.scenario || 'unknown', e instanceof Error ? e.message : String(e), 'FAIL');

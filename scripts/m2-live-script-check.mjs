@@ -1,6 +1,6 @@
 // CI와 로컬에서 사용자 스크립트 경로를 검증한다. 실제 OpenAI와 실제 기관은 쓰지 않는다.
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -75,16 +75,21 @@ const server = createServer((req, res) => {
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 const port = server.address().port;
 const settleOut = mkdtempSync(join(tmpdir(), 'm2-script-settle-'));
+const liveLedgerDir = mkdtempSync(join(tmpdir(), 'm2-script-live-ledger-'));
+const liveLedgerPath = join(liveLedgerDir, 'm2-live-run-ledger.json');
+const settleEnv = {
+  AI_LAB_ALLOW_API: 'USER_APPROVED_COST:openai',
+  AI_LAB_ALLOW_M2_LIVE: 'USER_APPROVED_COST',
+  AI_LAB_ALLOW_M2_SCENARIO: 'USER_APPROVED_COST:L1',
+  AI_LAB_M2_TEST_HARNESS: '1',
+  AI_LAB_M2_LIVE_LEDGER_PATH: liveLedgerPath,
+};
 const settled = await run(
   ['--live', '--scenario=L1', `--out=${settleOut}`, `--test-mock-openai=http://127.0.0.1:${port}/v1`],
-  {
-    AI_LAB_ALLOW_API: 'USER_APPROVED_COST:openai',
-    AI_LAB_ALLOW_M2_LIVE: 'USER_APPROVED_COST',
-    AI_LAB_ALLOW_M2_SCENARIO: 'USER_APPROVED_COST:L1',
-  },
+  settleEnv,
 );
-server.close();
 if (settled.status !== 0) {
+  server.close();
   console.error(settled.stdout, settled.stderr);
   throw new Error('모의 응답 정산 스크립트가 실패했습니다');
 }
@@ -96,4 +101,38 @@ if (liveReport.electronExited !== true || liveReport.gateClosedAfter !== true ||
   throw new Error('모의 응답 실행의 종료·게이트·M1 확인이 빠졌습니다');
 }
 if (requests < 1) throw new Error('모의 서버가 요청을 받지 않았습니다');
+if (liveReport.budgetDelta?.matchesReport !== true) {
+  throw new Error('종료 후 예산 파일과 보고서 누적값이 일치하지 않습니다');
+}
+const paidBeforeRerun = requests;
+const otherOut = mkdtempSync(join(tmpdir(), 'm2-script-settle-rerun-'));
+const rerun = await run(
+  ['--live', '--scenario=L1', `--out=${otherOut}`, `--test-mock-openai=http://127.0.0.1:${port}/v1`],
+  settleEnv,
+);
+if (rerun.status === 0) throw new Error('--out 을 바꾼 LIVE 재실행이 거부되지 않았습니다');
+if (!`${rerun.stderr}${rerun.stdout}`.includes('다시 실행하지')) {
+  throw new Error(`LIVE 재실행 거부 사유가 다릅니다: ${rerun.stderr}${rerun.stdout}`);
+}
+if (requests !== paidBeforeRerun) throw new Error('거부된 LIVE 재실행에서 모의 요청이 늘었습니다');
+writeFileSync(`${liveLedgerPath}.lock`, '');
+const concurrent = await run(
+  ['--live', '--scenario=L1', `--out=${mkdtempSync(join(tmpdir(), 'm2-script-lock-'))}`, `--test-mock-openai=http://127.0.0.1:${port}/v1`],
+  { ...settleEnv, AI_LAB_ALLOW_M2_LIVE_RERUN: 'USER_APPROVED_RERUN:L1' },
+);
+if (concurrent.status === 0) throw new Error('LIVE 동시 실행이 거부되지 않았습니다');
+if (!`${concurrent.stderr}${concurrent.stdout}`.includes('이미 실행 중')) {
+  throw new Error(`LIVE 동시 실행 거부 사유가 다릅니다: ${concurrent.stderr}${concurrent.stdout}`);
+}
+if (requests !== paidBeforeRerun) throw new Error('거부된 LIVE 동시 실행에서 모의 요청이 늘었습니다');
+const l2Live = await run(
+  ['--live', '--scenario=L2', `--out=${mkdtempSync(join(tmpdir(), 'm2-script-l2-live-'))}`, `--test-mock-openai=http://127.0.0.1:${port}/v1`],
+  { ...settleEnv, AI_LAB_ALLOW_M2_SCENARIO: 'USER_APPROVED_COST:L2' },
+);
+if (l2Live.status === 0) throw new Error('LIVE L2 가 거부되지 않았습니다');
+if (!`${l2Live.stderr}${l2Live.stdout}`.includes('L1')) {
+  throw new Error(`LIVE L2 거부 사유가 다릅니다: ${l2Live.stderr}${l2Live.stdout}`);
+}
+if (requests !== paidBeforeRerun) throw new Error('거부된 LIVE L2 에서 모의 요청이 늘었습니다');
+server.close();
 console.log('M2 LIVE 스크립트 경로 검증 통과');

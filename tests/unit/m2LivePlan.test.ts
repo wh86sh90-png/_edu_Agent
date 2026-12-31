@@ -6,9 +6,13 @@ import { PRICE_CHECKED_AT, PRICE_TABLE, priceTableFresh } from '../../src/main/a
 import { createM2LiveClient } from '../../src/main/m2/agent/live';
 import { createM2Budget, isM2PaidCallAllowed, M1_BUDGET_FILE, M2_BUDGET_FILE } from '../../src/main/m2/budget';
 import {
+  assertCurrentLiveScenario,
   assertLiveAllowed,
   assertPlanBudget,
   assertSingleScenario,
+  livePassAllowed,
+  liveRerunApproved,
+  M2_LIVE_RERUN_ENV,
   M2_PLAN_MAX_COST_USD,
   M2_PLAN_MAX_REQUESTS,
   M2_SCENARIO_MAX_SUM,
@@ -69,6 +73,30 @@ describe('M2 LIVE 시나리오 계획', () => {
     expect(() => assertPlanBudget({ requests: 116, costUsd: 0 })).toThrow(/116/);
     expect(() => assertPlanBudget({ requests: 0, costUsd: 0.1392 })).toThrow(/0.1392/);
     expect(() => assertPlanBudget({ requests: 120, costUsd: 0 })).toThrow(/120/);
+    expect(() => assertCurrentLiveScenario('L2')).toThrow(/L1/);
+    expect(() => assertLiveAllowed({
+      live: true,
+      platform: 'darwin',
+      env: {
+        AI_LAB_ALLOW_API: 'USER_APPROVED_COST:openai',
+        AI_LAB_ALLOW_M2_LIVE: 'USER_APPROVED_COST',
+        AI_LAB_ALLOW_M2_SCENARIO: 'USER_APPROVED_COST:L2',
+      },
+      scenario: 'L2',
+    })).toThrow(/L1/);
+  });
+
+  it('LIVE PASS 는 유료 호출 1회 이상과 상한 준수를 요구하고 재실행 승인은 기본 닫힘이다', () => {
+    expect(livePassAllowed({ paidCalls: 0, modelCalls: 2, scenario: 'L1' })).toBe(false);
+    expect(livePassAllowed({ paidCalls: 2, modelCalls: 2, scenario: 'L1' })).toBe(true);
+    expect(livePassAllowed({ paidCalls: 5, modelCalls: 5, scenario: 'L1' })).toBe(false);
+    expect(livePassAllowed({ paidCalls: 5, modelCalls: 5, scenario: 'L2' })).toBe(true);
+    expect(livePassAllowed({ paidCalls: 6, modelCalls: 6, scenario: 'L2' })).toBe(false);
+    expect(livePassAllowed({ paidCalls: 8, modelCalls: 8, scenario: 'L4' })).toBe(true);
+    expect(livePassAllowed({ paidCalls: 9, modelCalls: 9, scenario: 'L4' })).toBe(false);
+    expect(liveRerunApproved({}, 'L1')).toBe(false);
+    expect(liveRerunApproved({ [M2_LIVE_RERUN_ENV]: 'USER_APPROVED_RERUN:L1' }, 'L1')).toBe(true);
+    expect(liveRerunApproved({ [M2_LIVE_RERUN_ENV]: 'USER_APPROVED_RERUN:L2' }, 'L1')).toBe(false);
   });
 
   it('가격 확인일은 2026-12-31이고 30일 안이며 gpt-6-luna 단가가 공식 재확인과 같다', () => {

@@ -9,5 +9,8 @@ export function ledgerName(mode: string): string;
 export function assertTestMockOpenAi(url: string): string;
 export function probePaidPathClosed(): Promise<boolean>;
 export function assertSingleScenario(scenario: string): string;
+export function assertCurrentLiveScenario(scenario: string): string;
+export function liveRerunApproved(env: Record<string, string | undefined>, scenario: string): boolean;
+export function livePassAllowed(input: { paidCalls: number; modelCalls: number; scenario: string }): boolean;
 export function assertLiveAllowed(input: { live: boolean; platform: string; env: Record<string, string | undefined>; scenario: string }): void;
 export function scenarioMaxSum(): number;

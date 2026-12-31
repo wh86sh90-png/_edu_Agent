@@ -73,6 +73,8 @@ describe('M2 LIVE 개별 실행 자동 시험', () => {
     expect(report.m1BudgetUnchanged).toBe(true);
     expect(report.m2BudgetAccumulated).toBe(false);
     expect(report.budgetDelta.matchesReport).toBe(true);
+    expect(report.inputTokens).toBe(report.budgetDelta.inputTokensAfter - report.budgetDelta.inputTokensBefore);
+    expect(report.outputTokens).toBe(report.budgetDelta.outputTokensAfter - report.budgetDelta.outputTokensBefore);
     expect(report.toolsUsed).toContain('read_own_status');
     expect(existsSync(join(dir, 'lab', M2_BUDGET_FILE))).toBe(false);
     expect(existsSync(join(outDir, 'L1-mock.json'))).toBe(true);

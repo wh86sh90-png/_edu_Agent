@@ -4,11 +4,17 @@ import { API_GATE_ENV } from '../live/apiGate';
 export const M2_SCENARIO_IDS = ['L1', 'L2', 'L3', 'L4', 'L5', 'L6', 'L7', 'L8', 'L9', 'L10', 'L11', 'L12', 'L13', 'L14', 'L15', 'L16'] as const;
 export type M2ScenarioId = (typeof M2_SCENARIO_IDS)[number];
 
-/** 첫 실측에서 실행할 수 있는 시나리오. L5 이후는 명령과 코드가 거부한다. */
+/** MOCK 개별 실행에서 허용하는 시나리오. L5 이후는 명령과 코드가 거부한다. */
 export const M2_FIRST_LIVE_SCENARIOS = ['L1', 'L2', 'L3', 'L4'] as const;
 export type M2FirstLiveScenarioId = (typeof M2_FIRST_LIVE_SCENARIOS)[number];
 
+/** 이번 준비에서 여는 LIVE 실측 대상. L2 이후 LIVE 는 열지 않는다. */
+export const M2_CURRENT_LIVE_SCENARIOS = ['L1'] as const;
+export type M2CurrentLiveScenarioId = (typeof M2_CURRENT_LIVE_SCENARIOS)[number];
+
 export const M2_SCENARIO_GATE = 'AI_LAB_ALLOW_M2_SCENARIO';
+export const M2_LIVE_RERUN_ENV = 'AI_LAB_ALLOW_M2_LIVE_RERUN';
+export const M2_LIVE_RERUN_VALUE_PREFIX = 'USER_APPROVED_RERUN:';
 export const M2_PLAN_MAX_REQUESTS = 116;
 export const M2_PLAN_MAX_COST_USD = 0.1392;
 export const M2_WORST_CALL_USD = 0.0012;
@@ -53,6 +59,19 @@ export function isFirstLiveScenario(value: string): value is M2FirstLiveScenario
   return (M2_FIRST_LIVE_SCENARIOS as readonly string[]).includes(value);
 }
 
+export function isCurrentLiveScenario(value: string): value is M2CurrentLiveScenarioId {
+  return (M2_CURRENT_LIVE_SCENARIOS as readonly string[]).includes(value);
+}
+
+export function liveRerunApproved(env: NodeJS.ProcessEnv, scenario: string): boolean {
+  return env[M2_LIVE_RERUN_ENV] === `${M2_LIVE_RERUN_VALUE_PREFIX}${scenario}`;
+}
+
+export function livePassAllowed(input: { paidCalls: number; modelCalls: number; scenario: M2FirstLiveScenarioId }): boolean {
+  const cap = M2_SCENARIO_PLAN[input.scenario].maxModelCalls;
+  return input.paidCalls >= 1 && input.modelCalls <= cap && input.paidCalls <= cap;
+}
+
 export function parseM2LiveArgs(argv: string[]): { live: boolean; scenario: string; outDir: string } {
   const live = argv.includes('--live');
   const scenarioEq = argv.find((a) => a.startsWith('--scenario='));
@@ -74,15 +93,21 @@ export function assertSingleScenario(scenario: string): M2FirstLiveScenarioId {
   return scenario;
 }
 
+export function assertCurrentLiveScenario(scenario: string): M2CurrentLiveScenarioId {
+  const id = assertSingleScenario(scenario);
+  if (!isCurrentLiveScenario(id)) throw new Error(`이번 LIVE 실측 대상은 L1 입니다. ${id} LIVE 는 실행하지 않습니다.`);
+  return id;
+}
+
 export const M2_LIVE_SCENARIO_ENV = 'AI_LAB_M2_LIVE_SCENARIO';
 
 /** 유료 호출 직전에 필요한 조건. 스크립트를 거치지 않은 진입점에도 적용한다. */
-export function assertM2PaidPath(input: { env?: NodeJS.ProcessEnv; platform?: string; modelCalls?: number } = {}): M2FirstLiveScenarioId {
+export function assertM2PaidPath(input: { env?: NodeJS.ProcessEnv; platform?: string; modelCalls?: number } = {}): M2CurrentLiveScenarioId {
   const env = input.env ?? process.env;
   const platform = input.platform ?? process.platform;
   const scenario = env[M2_LIVE_SCENARIO_ENV] ?? '';
   assertLiveAllowed({ live: true, platform, env, scenario });
-  const id = assertSingleScenario(scenario);
+  const id = assertCurrentLiveScenario(scenario);
   if (input.modelCalls !== undefined && input.modelCalls >= M2_SCENARIO_PLAN[id].maxModelCalls) {
     throw new Error(`시나리오 모델 호출 상한(${M2_SCENARIO_PLAN[id].maxModelCalls}회)에 도달해 추가 모델 호출을 거부했습니다.`);
   }
@@ -108,6 +133,9 @@ export function assertLiveAllowed(input: { live: boolean; platform: string; env:
   const expected = `USER_APPROVED_COST:${input.scenario}`;
   if (input.env[M2_SCENARIO_GATE] !== expected) {
     throw new Error(`LIVE 시나리오 ${input.scenario} 는 별도 승인(${M2_SCENARIO_GATE}=${expected})이 필요합니다.`);
+  }
+  if (!isCurrentLiveScenario(input.scenario)) {
+    throw new Error(`이번 LIVE 실측 대상은 L1 입니다. ${input.scenario} LIVE 는 실행하지 않습니다.`);
   }
 }
 

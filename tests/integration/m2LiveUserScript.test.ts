@@ -15,6 +15,7 @@ function runScript(args: string[]) {
       AI_LAB_ALLOW_API: '',
       AI_LAB_ALLOW_M2_LIVE: '',
       AI_LAB_ALLOW_M2_SCENARIO: '',
+      AI_LAB_ALLOW_M2_LIVE_RERUN: '',
     },
   });
 }
@@ -61,6 +62,7 @@ describe('M2 LIVE 사용자 스크립트 경로', () => {
         AI_LAB_ALLOW_API: '',
         AI_LAB_ALLOW_M2_LIVE: '',
         AI_LAB_ALLOW_M2_SCENARIO: '',
+        AI_LAB_ALLOW_M2_LIVE_RERUN: '',
       },
     });
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);

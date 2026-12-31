@@ -2,6 +2,8 @@
 
 export const M2_SCENARIO_IDS = ['L1', 'L2', 'L3', 'L4', 'L5', 'L6', 'L7', 'L8', 'L9', 'L10', 'L11', 'L12', 'L13', 'L14', 'L15', 'L16'];
 export const M2_FIRST_LIVE_SCENARIOS = ['L1', 'L2', 'L3', 'L4'];
+export const M2_CURRENT_LIVE_SCENARIOS = ['L1'];
+export const M2_LIVE_RERUN_ENV = 'AI_LAB_ALLOW_M2_LIVE_RERUN';
 export const M2_SCENARIO_MAX = { L1: 4, L2: 5, L3: 5, L4: 8, L5: 16, L6: 8, L7: 4, L8: 4, L9: 8, L10: 3, L11: 8, L12: 5, L13: 6, L14: 8, L15: 2, L16: 6 };
 export const M2_SCENARIO_MAX_SUM = Object.values(M2_SCENARIO_MAX).reduce((a, b) => a + b, 0);
 export const M2_PLAN_MAX_REQUESTS = 116;
@@ -81,6 +83,21 @@ export function assertSingleScenario(scenario) {
   return scenario;
 }
 
+export function assertCurrentLiveScenario(scenario) {
+  const id = assertSingleScenario(scenario);
+  if (!M2_CURRENT_LIVE_SCENARIOS.includes(id)) throw new Error(`이번 LIVE 실측 대상은 L1 입니다. ${id} LIVE 는 실행하지 않습니다.`);
+  return id;
+}
+
+export function liveRerunApproved(env, scenario) {
+  return env[M2_LIVE_RERUN_ENV] === `USER_APPROVED_RERUN:${scenario}`;
+}
+
+export function livePassAllowed({ paidCalls, modelCalls, scenario }) {
+  const cap = M2_SCENARIO_MAX[scenario];
+  return paidCalls >= 1 && modelCalls <= cap && paidCalls <= cap;
+}
+
 export function assertLiveAllowed({ live, platform, env, scenario }) {
   if (!live) return;
   if (platform !== 'darwin') throw new Error('LIVE 통합 시험은 MacBook 에서만 실행합니다. 이 환경에서는 모의 실행만 허용됩니다.');
@@ -90,6 +107,9 @@ export function assertLiveAllowed({ live, platform, env, scenario }) {
   const expected = `USER_APPROVED_COST:${scenario}`;
   if (env[M2_SCENARIO_GATE] !== expected) {
     throw new Error(`LIVE 시나리오 ${scenario} 는 별도 승인(${M2_SCENARIO_GATE}=${expected})이 필요합니다.`);
+  }
+  if (!M2_CURRENT_LIVE_SCENARIOS.includes(scenario)) {
+    throw new Error(`이번 LIVE 실측 대상은 L1 입니다. ${scenario} LIVE 는 실행하지 않습니다.`);
   }
 }
 
