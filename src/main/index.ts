@@ -22,6 +22,7 @@ import { SecureStore } from './security/secureStore';
 import { registerAgentIpc } from './agent/agentIpc';
 import { AgentRuntime } from './agent/runtime';
 import { registerM2AgentIpc } from './m2/agent/ipc';
+import { createM2LiveBinding } from './m2/agent/live';
 import { M2EducationAgentRuntime } from './m2/agent/runtime';
 import { registerM2BrowserIpc } from './m2/browser/appIpc';
 import { M2AppBrowserRuntime } from './m2/browser/appRuntime';
@@ -140,7 +141,10 @@ async function main(): Promise<void> {
     headless: process.env.AI_LAB_M2_BROWSER_HEADLESS === '1',
     allowMockPasswordEntry: process.env.AI_LAB_M2_MOCK_BROWSER_LOGIN === '1',
   });
-  const m2Agent = new M2EducationAgentRuntime(m2Runtime.service, m2Browser);
+  const m2Agent = new M2EducationAgentRuntime(m2Runtime.service, m2Browser, createM2LiveBinding({
+    budget: m2Runtime.apiBudget,
+    loadKey: () => apiKeys.load('openai'),
+  }));
   registerM2Ipc(m2Runtime, (e) => e.sender === win.webContents, async (id) => {
     m2Agent.clear(id);
     await m2Browser.closeFor(id);

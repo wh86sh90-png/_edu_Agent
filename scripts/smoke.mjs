@@ -13,7 +13,7 @@ const port = 9400 + Math.floor(Math.random() * 100);
 const userDataDir = mkdtempSync(join(tmpdir(), 'lab-smoke-'));
 const child = spawn(electronPath, ['.', '--no-sandbox', `--user-data-dir=${userDataDir}`, `--remote-debugging-port=${port}`], {
   stdio: 'ignore',
-  env: { ...process.env, AI_LAB_ALLOW_LIVE: '' },
+  env: { ...process.env, AI_LAB_ALLOW_LIVE: '', AI_LAB_ALLOW_API: '', AI_LAB_ALLOW_M2_LIVE: '' },
 });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

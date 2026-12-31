@@ -12,7 +12,7 @@ export function launchElectron(userDataDir, port, extraEnv = {}) {
   if (process.platform !== 'darwin') args.splice(1, 0, '--no-sandbox');
   return spawn(electronPath, args, {
     stdio: 'ignore',
-    env: { ...process.env, AI_LAB_ALLOW_LIVE: '', AI_LAB_ALLOW_API: '', AI_LAB_ALLOW_M1: '', AI_LAB_ALLOW_M1_LIVE: '', ...extraEnv },
+    env: { ...process.env, AI_LAB_ALLOW_LIVE: '', AI_LAB_ALLOW_API: '', AI_LAB_ALLOW_M1: '', AI_LAB_ALLOW_M1_LIVE: '', AI_LAB_ALLOW_M2_LIVE: '', ...extraEnv },
   });
 }
 
