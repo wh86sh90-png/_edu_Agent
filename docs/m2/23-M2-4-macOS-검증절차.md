@@ -5,8 +5,11 @@
 - 범위: 가상 계정, 루프백 모의 기관, 모의 모델만 사용한다. 실제 연수기관 로그인, 수강 신청, 유료 API 호출은 하지 않는다.
 - M1 API Key, `api-budget.m1-openai.json`, 이전 검증 결과와 이력은 초기화하지 않는다.
 - 브랜치: `cursor/m2-4-ai-edu-link-impl-c836`
-- MacBook 실측: **NOT TESTED**
-- 구현 PR은 병합하지 않는다. MacBook 실측과 사용자 승인 전에는 병합을 요청하지 않는다.
+- 기준 커밋: `3eaecec4d7403f78821df86474828e1ee8c7892b`
+- MacBook 실측: PASS. 사용자가 2026-12-31 (KST)에 보고한 사실이다. 에이전트가 MacBook에서 다시 실행한 결과가 아니다.
+- 병합: 사용자가 MacBook 실측을 완료하고 병합을 승인했다. 이 문서 기록 시점에는 아직 병합하지 않았다.
+- 이 문서 커밋은 검증 기준 커밋 `3eaecec4d7403f78821df86474828e1ee8c7892b` 이후다. 기준 커밋의 코드를 다시 실측한 결과가 아니다.
+- merge SHA와 병합 후 main CI: 병합 후 기록
 
 ## 1. 한 명령 자동 검증
 
@@ -19,6 +22,8 @@ npm ci
 npx playwright-core install chromium
 npm run m2:mac-agent-verify
 ```
+
+검증 기준 커밋은 `3eaecec4d7403f78821df86474828e1ee8c7892b`이다. 이후 문서 커밋은 그 결과를 기록한다.
 
 `npm run m2:mac-agent-verify`는 앱을 빌드한 뒤 M2-4 자연어 조회 화면 검증, M2-3 앱·브라우저 회귀, M2-2 브라우저 회귀, M2-1 회귀를 순서대로 실행한다. M1 예산 파일이 있으면 실행 전 내용을 복사해 두고, 실행 후 같은지 비교한다. API Key 저장소, 이전 검증 결과, M1 작업 이력, 모의 LMS 이력이 있으면 해시를 비교한다.
 
@@ -44,16 +49,19 @@ npm run m2:mac-agent-verify
 
 ## 2. 결과 기록
 
-아래 MacBook 항목은 사용자가 실행한 뒤에만 채운다. 에이전트는 이 Linux VM에서 MacBook 검증을 실행할 수 없다.
+아래 MacBook 항목은 사용자가 2026-12-31 (KST)에 보고한 사실이다. 에이전트가 MacBook에서 다시 실행한 결과가 아니다.
 
 | 항목 | 결과 |
 | --- | --- |
+| 기준 커밋 | `3eaecec4d7403f78821df86474828e1ee8c7892b` |
 | 브랜치 | `cursor/m2-4-ai-edu-link-impl-c836` |
-| MacBook `npm run m2:mac-agent-verify` 실측 | NOT TESTED |
+| MacBook `npm run m2:mac-agent-verify` 실측 | PASS. 사용자가 2026-12-31 (KST)에 보고함 |
 | 충북교육연수포털 접속 | BLOCKED |
 | 실제 계정 로그인 | BLOCKED |
 | 유료 API 호출 | BLOCKED |
 | 실제 수강 신청 | BLOCKED |
-| 병합 | 하지 않음 |
+| 병합 | 사용자 승인. 이 기록 시점에는 아직 하지 않음 |
+| merge SHA | 병합 후 기록 |
+| main CI | 병합 후 기록 |
 
 Linux Cloud VM 결과는 [22-M2-4-모의검증.md](./22-M2-4-모의검증.md)에 적는다. 실제 기관 단계는 [21-M2-4-남은-BLOCKED.md](./21-M2-4-남은-BLOCKED.md)에 남긴다.
