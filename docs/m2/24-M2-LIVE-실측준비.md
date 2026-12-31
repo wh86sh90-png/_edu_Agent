@@ -17,14 +17,14 @@
 | 도구 | `read_own_status`, `search_recognized_courses`, `lookup_my_progress` |
 | 작업 상한 | 모델 12회, 도구 16회, 90초 |
 | M1 OpenAI 클라이언트 | `OpenAiApiClient`, 모델 `gpt-6-luna`, Responses API, 자동 재시도 없음 |
-| 가격표 | `src/main/api/pricing.ts`. 확인일 2026-12-26. `gpt-6-luna` 입력 $0.10/1M, 최악 입력 $0.125/1M, 출력 $0.50/1M |
+| 가격표 | `src/main/api/pricing.ts`. 확인일 2026-12-31. `gpt-6-luna` 입력 $0.10/1M, 최악 입력 $0.125/1M, 출력 $0.50/1M |
 | 요청 상한 | 입력 추정 8,000토큰, 앱 출력 최대 1,024토큰. M2 LIVE 출력은 400토큰 |
 | M1 예산 | `api-budget.m1-openai.json`, 120회·$0.20. M1 게이트는 `AI_LAB_ALLOW_M1_LIVE` |
 | M2 예산 | `api-budget.m2-openai.json`, 120회·$0.20. 카탈로그 조회 0회 |
 | M2 게이트 | 기준 커밋의 `isM2LiveAllowed()`는 항상 false |
 | 실제 기관 | `edu.cbe.go.kr`, `learning.neti.go.kr` 차단. 모의 기관은 `127.0.0.1`만 허용 |
 
-가격표는 코드 값을 다시 읽었다. 확인일로부터 30일이 지나기 전이다. 실측 직전에 공식 가격을 다시 확인한다. 이 준비에서는 가격 페이지를 새로 조회하지 않았다.
+2026-12-31 (KST)에 공식 가격 페이지 `https://platform.openai.com/docs/pricing` 을 조회했다. Standard short-context `gpt-6-luna`는 입력 $0.10/1M, 출력 $0.50/1M, 캐시 쓰기 $0.125/1M이다. 코드 `src/main/api/pricing.ts`와 같다. 확인일을 2026-12-31로 갱신했다. 이 조회는 유료 추론 호출이 아니다.
 
 ## 2. 실제 모델이 모의 기관 도구를 쓰려면 부족했던 것
 
@@ -46,6 +46,9 @@
 - 열린 뒤에만 `OpenAiApiClient`와 `gpt-6-luna`를 쓰고, 비용은 `api-budget.m2-openai.json`에만 쌓는다. M1 예산 파일은 읽거나 늘리지 않는다.
 - 게이트가 닫혀 있으면 키를 읽기 전에 막고, 모의 모델을 쓴다. CI와 일반 앱, `scripts/m2-cdp.mjs`는 M2 게이트를 비운다.
 - 실제 기관 호스트 차단과 모의 기관 루프백 제한은 그대로다.
+- 시나리오 최대 모델 호출은 L1 4, L2 5, L3 5, L4 8을 포함해 코드 상수로 둔다. 첫 실행 허용 목록은 L1~L4다.
+- 개별 실행 명령은 `npm run m2:live-integration -- --scenario=L1` 이다. 기본은 닫힌 게이트 모의 실행이다.
+- 코드가 강제하는 상한은 시나리오 최대 호출, 세션 120회·$0.20, 그리고 새 시나리오 시작 전 계획 한도 116회·$0.1392다.
 - 예산 파일 `api-budget.m1-openai.json`, `api-budget.m2-openai.json`은 만들거나 초기화하지 않았다.
 
 화면이나 CI가 게이트 환경변수를 넣지는 않는다. 일반 앱을 그냥 실행하면 모의 모델이다.
@@ -61,9 +64,10 @@
 ```bash
 AI_LAB_ALLOW_API=USER_APPROVED_COST:openai
 AI_LAB_ALLOW_M2_LIVE=USER_APPROVED_COST
+AI_LAB_ALLOW_M2_SCENARIO=USER_APPROVED_COST:L1
 ```
 
-하나라도 없거나 값이 다르면 닫힌다. M1 실측 승인이나 M1 게이트는 M2를 열지 않는다. 실측이 끝나면 두 값을 비운다.
+시나리오 값은 실행할 ID에 맞춘다. 하나라도 없거나 값이 다르면 닫힌다. M1 실측 승인이나 M1 게이트는 M2를 열지 않는다. 실측이 끝나면 세 값을 비운다.
 
 ## 5. 이번 준비에서 하지 않은 것
 

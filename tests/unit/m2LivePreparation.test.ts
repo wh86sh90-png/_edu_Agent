@@ -105,5 +105,7 @@ describe('M2 LIVE 준비 게이트', () => {
     expect(ci).not.toContain('AI_LAB_ALLOW_API=USER_APPROVED_COST');
     const cdp = readFileSync(join(process.cwd(), 'scripts/m2-cdp.mjs'), 'utf8');
     expect(cdp).toContain("AI_LAB_ALLOW_M2_LIVE: ''");
+    expect(cdp).toContain("AI_LAB_ALLOW_M2_SCENARIO: ''");
+    expect(ci).not.toContain('m2:live-integration:live');
   });
 });

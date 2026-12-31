@@ -1,0 +1,10 @@
+export const M2_SCENARIO_IDS: string[];
+export const M2_FIRST_LIVE_SCENARIOS: string[];
+export const M2_SCENARIO_MAX: Record<string, number>;
+export const M2_SCENARIO_MAX_SUM: number;
+export const M2_PLAN_MAX_REQUESTS: number;
+export const M2_PLAN_MAX_COST_USD: number;
+export function parseArgs(argv: string[]): { live: boolean; scenario: string; outDir: string };
+export function assertSingleScenario(scenario: string): string;
+export function assertLiveAllowed(input: { live: boolean; platform: string; env: Record<string, string | undefined>; scenario: string }): void;
+export function scenarioMaxSum(): number;

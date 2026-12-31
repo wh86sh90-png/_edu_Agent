@@ -26,8 +26,8 @@ export function isM2PaidCallAllowed(env: NodeJS.ProcessEnv = process.env): boole
   return isM2LiveAllowed(env) && isApiVendorAllowed('openai', env);
 }
 
-export function createM2Budget(file: string): ApiBudget {
-  return new ApiBudget(file, { ...M2_BUDGET_LIMITS });
+export function createM2Budget(file: string, maxRunRequests: number | null = null): ApiBudget {
+  return new ApiBudget(file, { ...M2_BUDGET_LIMITS }, maxRunRequests);
 }
 
 export async function reserveM2Inference(): Promise<never> {

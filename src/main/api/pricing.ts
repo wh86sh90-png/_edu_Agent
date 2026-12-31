@@ -1,10 +1,11 @@
 /**
- * 공식 API 가격표(표준 요금, 1M 토큰당 USD). 확인일 2026-12-26.
- * 출처: https://developers.openai.com/api/docs/pricing.md , https://platform.claude.com/docs/en/about-claude/pricing ,
- *       https://aistudio.google.com/docs/pricing.md
+ * 공식 API 가격표(표준 요금, 1M 토큰당 USD). 확인일 2026-12-31.
+ * 출처: https://platform.openai.com/docs/pricing , https://developers.openai.com/api/docs/pricing.md ,
+ *       https://platform.claude.com/docs/en/about-claude/pricing , https://aistudio.google.com/docs/pricing.md
  * 가격표에 없는 모델은 추론을 막는다. 실서버 실행 직전에 가격을 다시 확인한다.
+ * 2026-12-31 재확인: gpt-6-luna Standard short 입력 $0.10, 출력 $0.50, 캐시 쓰기 $0.125. 코드 단가와 같다.
  */
-export const PRICE_CHECKED_AT = '2026-12-26';
+export const PRICE_CHECKED_AT = '2026-12-31';
 export const PRICE_MAX_AGE_DAYS = 30;
 
 export interface ModelPrice {

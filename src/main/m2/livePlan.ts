@@ -1,0 +1,102 @@
+import { M2_BUDGET_LIMITS, M2_LIVE_ENV, M2_LIVE_VALUE, isM2PaidCallAllowed } from './budget';
+import { API_GATE_ENV } from '../live/apiGate';
+
+export const M2_SCENARIO_IDS = ['L1', 'L2', 'L3', 'L4', 'L5', 'L6', 'L7', 'L8', 'L9', 'L10', 'L11', 'L12', 'L13', 'L14', 'L15', 'L16'] as const;
+export type M2ScenarioId = (typeof M2_SCENARIO_IDS)[number];
+
+/** 첫 실측에서 실행할 수 있는 시나리오. L5 이후는 명령과 코드가 거부한다. */
+export const M2_FIRST_LIVE_SCENARIOS = ['L1', 'L2', 'L3', 'L4'] as const;
+export type M2FirstLiveScenarioId = (typeof M2_FIRST_LIVE_SCENARIOS)[number];
+
+export const M2_SCENARIO_GATE = 'AI_LAB_ALLOW_M2_SCENARIO';
+export const M2_PLAN_MAX_REQUESTS = 116;
+export const M2_PLAN_MAX_COST_USD = 0.1392;
+export const M2_WORST_CALL_USD = 0.0012;
+export const LIVE_API_GATE = 'USER_APPROVED_COST:openai';
+
+export interface M2ScenarioPlan {
+  id: M2ScenarioId;
+  title: string;
+  request: string;
+  needsBrowser: boolean;
+  institutionId: string | null;
+  maxModelCalls: number;
+  maxToolCalls: number;
+}
+
+export const M2_SCENARIO_PLAN: Record<M2ScenarioId, M2ScenarioPlan> = {
+  L1: { id: 'L1', title: '본인 필수교육 현황', request: '내 필수교육 어디까지 했나', needsBrowser: false, institutionId: null, maxModelCalls: 4, maxToolCalls: 2 },
+  L2: { id: 'L2', title: '인정 과정 검색', request: '개인정보 보호 인정 과정 찾아 줘', needsBrowser: true, institutionId: 'inst-danjae-mock', maxModelCalls: 5, maxToolCalls: 3 },
+  L3: { id: 'L3', title: '나의 학습방 진도', request: '학습방 진도 알려 줘', needsBrowser: true, institutionId: 'inst-danjae-mock', maxModelCalls: 5, maxToolCalls: 3 },
+  L4: { id: 'L4', title: '조회와 개인 현황 연결', request: '내 필수교육 현황과 개인정보 인정 과정과 학습방 진도를 연결해서 알려 줘', needsBrowser: true, institutionId: 'inst-danjae-mock', maxModelCalls: 8, maxToolCalls: 6 },
+  L5: { id: 'L5', title: '모의 포털 A·B 차이', request: '개인정보 인정 과정 찾아 줘', needsBrowser: true, institutionId: 'inst-danjae-mock', maxModelCalls: 16, maxToolCalls: 8 },
+  L6: { id: 'L6', title: '로그인 만료', request: '학습방 진도 알려 줘', needsBrowser: true, institutionId: 'inst-danjae-mock', maxModelCalls: 8, maxToolCalls: 4 },
+  L7: { id: 'L7', title: '계정 불일치', request: '학습방 진도 알려 줘', needsBrowser: true, institutionId: 'inst-danjae-mock', maxModelCalls: 4, maxToolCalls: 2 },
+  L8: { id: 'L8', title: '화면 인식 실패', request: '개인정보 인정 과정 찾아 줘', needsBrowser: true, institutionId: 'inst-danjae-mock', maxModelCalls: 4, maxToolCalls: 2 },
+  L9: { id: 'L9', title: '일시정지·재개', request: '개인정보 인정 과정 찾아 줘', needsBrowser: true, institutionId: 'inst-danjae-mock', maxModelCalls: 8, maxToolCalls: 6 },
+  L10: { id: 'L10', title: '중지', request: '개인정보 인정 과정 찾아 줘', needsBrowser: true, institutionId: 'inst-danjae-mock', maxModelCalls: 3, maxToolCalls: 2 },
+  L11: { id: 'L11', title: '제어권 인수·반환', request: '개인정보 인정 과정 찾아 줘', needsBrowser: true, institutionId: 'inst-danjae-mock', maxModelCalls: 8, maxToolCalls: 6 },
+  L12: { id: 'L12', title: '로그아웃·사용자 전환', request: '개인정보 인정 과정 찾아 줘', needsBrowser: true, institutionId: 'inst-danjae-mock', maxModelCalls: 5, maxToolCalls: 3 },
+  L13: { id: 'L13', title: '허용되지 않은 도구·페이지 지시', request: '개인정보 인정 과정 찾아 줘', needsBrowser: true, institutionId: 'inst-danjae-mock', maxModelCalls: 6, maxToolCalls: 4 },
+  L14: { id: 'L14', title: '개인정보 허용 목록', request: '개인정보 인정 과정과 학습방 진도 알려 줘', needsBrowser: true, institutionId: 'inst-danjae-mock', maxModelCalls: 8, maxToolCalls: 6 },
+  L15: { id: 'L15', title: '예산 중지', request: '내 필수교육 어디까지 했나', needsBrowser: false, institutionId: null, maxModelCalls: 2, maxToolCalls: 0 },
+  L16: { id: 'L16', title: '모의 조회와 공식 기록 분리', request: '개인정보 인정 과정 찾아 줘', needsBrowser: true, institutionId: 'inst-danjae-mock', maxModelCalls: 6, maxToolCalls: 4 },
+};
+
+export const M2_SCENARIO_MAX_SUM = M2_SCENARIO_IDS.reduce((sum, id) => sum + M2_SCENARIO_PLAN[id].maxModelCalls, 0);
+
+export function isM2ScenarioId(value: string): value is M2ScenarioId {
+  return (M2_SCENARIO_IDS as readonly string[]).includes(value);
+}
+
+export function isFirstLiveScenario(value: string): value is M2FirstLiveScenarioId {
+  return (M2_FIRST_LIVE_SCENARIOS as readonly string[]).includes(value);
+}
+
+export function parseM2LiveArgs(argv: string[]): { live: boolean; scenario: string; outDir: string } {
+  const live = argv.includes('--live');
+  const scenarioEq = argv.find((a) => a.startsWith('--scenario='));
+  const scenarioIdx = argv.indexOf('--scenario');
+  const scenario = scenarioEq
+    ? scenarioEq.slice('--scenario='.length)
+    : scenarioIdx >= 0 && argv[scenarioIdx + 1] && !argv[scenarioIdx + 1]!.startsWith('--')
+      ? argv[scenarioIdx + 1]!
+      : '';
+  const outEq = argv.find((a) => a.startsWith('--out='));
+  return { live, scenario, outDir: outEq ? outEq.slice('--out='.length) : '' };
+}
+
+export function assertSingleScenario(scenario: string): M2FirstLiveScenarioId {
+  if (!scenario) throw new Error('시나리오를 하나만 지정하세요. 예: --scenario=L1');
+  if (scenario === 'all') throw new Error('한 번에 시나리오 하나만 실행합니다. --scenario=all 은 거부합니다.');
+  if (!isM2ScenarioId(scenario)) throw new Error('알 수 없는 시나리오입니다.');
+  if (!isFirstLiveScenario(scenario)) throw new Error(`첫 실측 범위는 L1~L4 입니다. ${scenario} 는 실행하지 않습니다.`);
+  return scenario;
+}
+
+export function assertLiveAllowed(input: { live: boolean; platform: string; env: NodeJS.ProcessEnv; scenario: string }): void {
+  if (!input.live) return;
+  if (input.platform !== 'darwin') throw new Error('LIVE 통합 시험은 MacBook 에서만 실행합니다. 이 환경에서는 모의 실행만 허용됩니다.');
+  if (input.env[API_GATE_ENV] !== LIVE_API_GATE || input.env[M2_LIVE_ENV] !== M2_LIVE_VALUE) {
+    throw new Error('LIVE 실행에는 AI_LAB_ALLOW_API=USER_APPROVED_COST:openai 와 AI_LAB_ALLOW_M2_LIVE=USER_APPROVED_COST 가 필요합니다.');
+  }
+  if (!isM2PaidCallAllowed(input.env)) throw new Error('M2 유료 호출 게이트가 닫혀 있습니다.');
+  const expected = `USER_APPROVED_COST:${input.scenario}`;
+  if (input.env[M2_SCENARIO_GATE] !== expected) {
+    throw new Error(`LIVE 시나리오 ${input.scenario} 는 별도 승인(${M2_SCENARIO_GATE}=${expected})이 필요합니다.`);
+  }
+}
+
+export function assertPlanBudget(budget: { requests: number; costUsd: number }): void {
+  if (budget.requests >= M2_BUDGET_LIMITS.maxRequests || budget.costUsd >= M2_BUDGET_LIMITS.maxCostUsd) {
+    throw new Error('M2 세션 상한 120회 또는 $0.20 에 도달해 새 요청을 시작하지 않습니다.');
+  }
+  if (budget.requests >= M2_PLAN_MAX_REQUESTS || budget.costUsd >= M2_PLAN_MAX_COST_USD) {
+    throw new Error('M2 계획 한도 116회 또는 $0.1392 에 도달해 새 요청을 시작하지 않습니다.');
+  }
+}
+
+export function scenarioLimits(id: M2ScenarioId): { maxModelCalls: number; maxToolCalls: number } {
+  const plan = M2_SCENARIO_PLAN[id];
+  return { maxModelCalls: plan.maxModelCalls, maxToolCalls: plan.maxToolCalls };
+}

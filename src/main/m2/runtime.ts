@@ -24,7 +24,7 @@ export class M2Runtime {
   readonly apiBudget: ApiBudget;
   private readonly mockFile: string;
 
-  constructor(userData: string) {
+  constructor(userData: string, budgetFile?: string, maxRunRequests: number | null = null) {
     this.mockFile = join(userData, 'm2', 'mock-lms.json');
     const persist = () => this.saveMockState();
     this.danjae = new MockLmsAdapter('baeumnuri-mock', [
@@ -39,7 +39,7 @@ export class M2Runtime {
       [this.danjae.adapterId, this.danjae],
       [this.other.adapterId, this.other],
     ]));
-    this.apiBudget = createM2Budget(join(userData, 'lab', M2_BUDGET_FILE));
+    this.apiBudget = createM2Budget(budgetFile ?? join(userData, 'lab', M2_BUDGET_FILE), maxRunRequests);
   }
 
   private loadMockState(): void {

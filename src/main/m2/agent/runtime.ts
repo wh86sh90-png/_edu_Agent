@@ -3,6 +3,7 @@ import type { EducationAgentAnswer, EducationAgentStatusView } from '../../../sh
 import type { M2AppBrowserRuntime } from '../browser/appRuntime';
 import type { EducationService } from '../service';
 import { M2_LIVE_MAX_OUTPUT_TOKENS } from '../budget';
+import { isFirstLiveScenario, scenarioLimits } from '../livePlan';
 import { M2EducationAgentEngine } from './engine';
 import type { M2LiveModelBinding } from './live';
 import { M2EducationMockModel } from './mockModel';
@@ -16,6 +17,7 @@ export class M2EducationAgentRuntime {
     private readonly service: EducationService,
     private readonly browser: M2AppBrowserRuntime,
     private readonly live?: M2LiveModelBinding,
+    private readonly limits?: { maxModelCalls: number; maxToolCalls: number },
   ) {}
 
   modelInputs(webContentsId: number): string[] {
@@ -82,8 +84,10 @@ export class M2EducationAgentRuntime {
   private engineOf(webContentsId: number): M2EducationAgentEngine {
     const existing = this.engines.get(webContentsId);
     if (existing) return existing;
+    const scenario = process.env.AI_LAB_M2_LIVE_SCENARIO;
+    const limits = this.limits ?? (scenario && isFirstLiveScenario(scenario) ? scenarioLimits(scenario) : undefined);
     if (this.live?.allowed() === true) {
-      const engine = new M2EducationAgentEngine(this.service, this.browser, this.live.client(), undefined, {
+      const engine = new M2EducationAgentEngine(this.service, this.browser, this.live.client(), limits, {
         model: this.live.model,
         countsPaidCalls: true,
         maxOutputTokens: M2_LIVE_MAX_OUTPUT_TOKENS,
@@ -92,7 +96,7 @@ export class M2EducationAgentRuntime {
       return engine;
     }
     const model = new M2EducationMockModel();
-    const engine = new M2EducationAgentEngine(this.service, this.browser, model);
+    const engine = new M2EducationAgentEngine(this.service, this.browser, model, limits);
     this.models.set(webContentsId, model);
     this.engines.set(webContentsId, engine);
     return engine;

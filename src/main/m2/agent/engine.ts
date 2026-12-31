@@ -327,7 +327,7 @@ export class M2EducationAgentEngine {
           seenConversation = this.conversationEpoch;
         }
         if (task.modelCalls >= this.limits.maxModelCalls) {
-          await this.finish('BUDGET_EXHAUSTED', '모델 호출 상한에 도달했습니다');
+          await this.finish('BUDGET_EXHAUSTED', `시나리오 모델 호출 상한(${this.limits.maxModelCalls}회)에 도달했습니다`);
           return;
         }
         task.modelCalls += 1;
