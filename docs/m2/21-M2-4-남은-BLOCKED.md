@@ -7,7 +7,9 @@
 - MacBook 검증 기준 커밋: `3eaecec4d7403f78821df86474828e1ee8c7892b`
 - MacBook M2-4 실측: **PASS**. 사용자가 2026-12-31 (KST)에 보고한 사실이다. 에이전트가 MacBook에서 다시 실행한 결과가 아니다.
 - 이 문서 커밋은 검증 기준 커밋 이후다. 문서 커밋 자체를 MacBook에서 다시 실측한 결과가 아니다.
-- 구현 PR #25 병합: 사용자가 승인했다. 이 기록 시점에는 아직 하지 않았다. merge SHA와 병합 후 main CI는 병합 후 기록한다.
+- 구현 PR #25 merge commit: `28297adc4b5b9782839c3448e3a06b5a4cb30bbe`
+- 병합 후 main CI: 통과. https://github.com/wh86sh90-png/_edu_Agent/actions/runs/52877624882
+- 완료 기록: PR #25 병합과 main CI 통과 이후 후속 문서 브랜치에서 갱신했다. MacBook 결과는 사용자가 2026-12-31 (KST)에 보고한 사실이다. M2-4는 완료했다. 실제 기관 단계는 계속 BLOCKED이다.
 
 | 단계 | 상태 | 이유 |
 | --- | --- | --- |
