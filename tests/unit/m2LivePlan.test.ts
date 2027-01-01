@@ -11,7 +11,11 @@ import {
   assertPlanBudget,
   assertSingleScenario,
   assertL1LivePassedForL2,
+  assertPriorLivePassedForL3,
+  liveL3EvidenceOk,
+  liveL3ProgressAccurate,
   liveNoNewUnsettled,
+  liveReservationsPreserved,
   livePassAllowed,
   liveRerunApproved,
   M2_LIVE_RERUN_ENV,
@@ -76,7 +80,8 @@ describe('M2 LIVE 시나리오 계획', () => {
     expect(() => assertPlanBudget({ requests: 0, costUsd: 0.1392 })).toThrow(/0.1392/);
     expect(() => assertPlanBudget({ requests: 120, costUsd: 0 })).toThrow(/120/);
     expect(assertCurrentLiveScenario('L2')).toBe('L2');
-    expect(() => assertCurrentLiveScenario('L3')).toThrow(/L1·L2/);
+    expect(assertCurrentLiveScenario('L3')).toBe('L3');
+    expect(() => assertCurrentLiveScenario('L4')).toThrow(/L1·L2·L3/);
     expect(() => assertLiveAllowed({
       live: true,
       platform: 'darwin',
@@ -105,11 +110,40 @@ describe('M2 LIVE 시나리오 계획', () => {
         AI_LAB_ALLOW_API: 'USER_APPROVED_COST:openai',
         AI_LAB_ALLOW_M2_LIVE: 'USER_APPROVED_COST',
         AI_LAB_ALLOW_M2_SCENARIO: 'USER_APPROVED_COST:L3',
+        AI_LAB_M2_L1_LIVE_PASS: 'USER_CONFIRMED_L1_PASS',
       },
       scenario: 'L3',
-    })).toThrow(/L1·L2/);
+    })).toThrow(/L1 PASS 와 LIVE L2 PASS/);
+    expect(() => assertLiveAllowed({
+      live: true,
+      platform: 'darwin',
+      env: {
+        AI_LAB_ALLOW_API: 'USER_APPROVED_COST:openai',
+        AI_LAB_ALLOW_M2_LIVE: 'USER_APPROVED_COST',
+        AI_LAB_ALLOW_M2_SCENARIO: 'USER_APPROVED_COST:L3',
+        AI_LAB_M2_L1_LIVE_PASS: 'USER_CONFIRMED_L1_PASS',
+        AI_LAB_M2_L2_LIVE_PASS: 'USER_CONFIRMED_L2_PASS',
+      },
+      scenario: 'L3',
+    })).not.toThrow();
+    expect(() => assertLiveAllowed({
+      live: true,
+      platform: 'darwin',
+      env: {
+        AI_LAB_ALLOW_API: 'USER_APPROVED_COST:openai',
+        AI_LAB_ALLOW_M2_LIVE: 'USER_APPROVED_COST',
+        AI_LAB_ALLOW_M2_SCENARIO: 'USER_APPROVED_COST:L4',
+      },
+      scenario: 'L4',
+    })).toThrow(/L1·L2·L3/);
     expect(() => assertL1LivePassedForL2({ live: true, scenario: 'L2', ledger: { done: ['L1'], lastVerdict: { L1: 'FAIL' } } })).toThrow(/L1 PASS/);
     expect(() => assertL1LivePassedForL2({ live: true, scenario: 'L2', ledger: { done: ['L1'] }, reports: [{ scenario: 'L1', mode: 'live', verdict: 'PASS' }] })).not.toThrow();
+    expect(() => assertPriorLivePassedForL3({ live: true, scenario: 'L3', ledger: { done: ['L1'], lastVerdict: { L1: 'PASS' } } })).toThrow(/L1 PASS 와 LIVE L2 PASS/);
+    expect(() => assertPriorLivePassedForL3({
+      live: true,
+      scenario: 'L3',
+      ledger: { done: ['L1', 'L2'], lastVerdict: { L1: 'PASS', L2: 'PASS' } },
+    })).not.toThrow();
     expect(liveNoNewUnsettled({
       unsettledCountBefore: 1,
       unsettledCountAfter: 1,
@@ -122,6 +156,27 @@ describe('M2 LIVE 시나리오 계획', () => {
       unsettledReservedUsdBefore: 0.000624,
       unsettledReservedUsdAfter: 0.001248,
     })).toBe(false);
+    expect(liveReservationsPreserved({ leftover: 624 }, { leftover: 624 })).toBe(true);
+    expect(liveReservationsPreserved({ leftover: 624 }, { leftover: 700 })).toBe(false);
+    expect(liveReservationsPreserved({ leftover: 624 }, { leftover: 624, extra: 100 })).toBe(false);
+    expect(liveL3ProgressAccurate({ browserProgressPercent: null, browserProgressLabel: '미확인' })).toBe(true);
+    expect(liveL3ProgressAccurate({ browserProgressPercent: 0, browserProgressLabel: '0%' })).toBe(true);
+    expect(liveL3ProgressAccurate({ browserProgressPercent: 0, browserProgressLabel: '미확인' })).toBe(false);
+    expect(liveL3ProgressAccurate({ browserProgressPercent: null, browserProgressLabel: '0%' })).toBe(false);
+    expect(liveL3EvidenceOk({
+      toolsUsed: ['lookup_my_progress'],
+      lookupIds: ['look-1'],
+      source: 'mock',
+      officialRecordsUnchanged: true,
+      courses: [{ browserProgressPercent: 0, browserProgressLabel: '0%' }],
+    })).toBe(true);
+    expect(liveL3EvidenceOk({
+      toolsUsed: ['lookup_my_progress'],
+      lookupIds: ['look-1'],
+      source: 'mock',
+      officialRecordsUnchanged: false,
+      courses: [{ browserProgressPercent: null, browserProgressLabel: '미확인' }],
+    })).toBe(false);
   });
 
   it('LIVE PASS 는 유료 호출 1회 이상과 상한 준수를 요구하고 재실행 승인은 기본 닫힘이다', () => {
@@ -130,6 +185,8 @@ describe('M2 LIVE 시나리오 계획', () => {
     expect(livePassAllowed({ paidCalls: 5, modelCalls: 5, scenario: 'L1' })).toBe(false);
     expect(livePassAllowed({ paidCalls: 5, modelCalls: 5, scenario: 'L2' })).toBe(true);
     expect(livePassAllowed({ paidCalls: 6, modelCalls: 6, scenario: 'L2' })).toBe(false);
+    expect(livePassAllowed({ paidCalls: 5, modelCalls: 5, scenario: 'L3' })).toBe(true);
+    expect(livePassAllowed({ paidCalls: 6, modelCalls: 6, scenario: 'L3' })).toBe(false);
     expect(livePassAllowed({ paidCalls: 8, modelCalls: 8, scenario: 'L4' })).toBe(true);
     expect(livePassAllowed({ paidCalls: 9, modelCalls: 9, scenario: 'L4' })).toBe(false);
     expect(liveRerunApproved({}, 'L1')).toBe(false);

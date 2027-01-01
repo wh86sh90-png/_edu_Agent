@@ -54,8 +54,14 @@ describe('M2 LIVE 사용자 스크립트 경로', () => {
     const l3Out = mkdtempSync(join(tmpdir(), 'm2-script-l3-'));
     const l3 = runScript(['--live', '--scenario=L3', `--out=${l3Out}`]);
     expect(l3.status).not.toBe(0);
-    expect(`${l3.stdout}${l3.stderr}`).toMatch(/L1·L2|MacBook/);
+    expect(`${l3.stdout}${l3.stderr}`).toMatch(/MacBook/);
     expect(existsSync(join(l3Out, 'L3-live-refused.json'))).toBe(true);
+
+    const l4Out = mkdtempSync(join(tmpdir(), 'm2-script-l4-'));
+    const l4 = runScript(['--live', '--scenario=L4', `--out=${l4Out}`]);
+    expect(l4.status).not.toBe(0);
+    expect(`${l4.stdout}${l4.stderr}`).toMatch(/L1·L2·L3/);
+    expect(existsSync(join(l4Out, 'L4-live-refused.json'))).toBe(true);
   });
 
   it('빌드가 있으면 닫힌 게이트 MOCK 스크립트가 PASS 하고 유료 요청은 0이다', () => {

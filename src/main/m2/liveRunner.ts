@@ -10,12 +10,17 @@ import {
   assertLiveAllowed,
   assertM2PaidPath,
   assertPlanBudget,
+  assertPriorLivePassedForL3,
   assertSingleScenario,
+  liveL3EvidenceOk,
   liveNoNewUnsettled,
   livePassAllowed,
+  liveReservationsPreserved,
   liveRerunApproved,
   M2_L1_LIVE_PASS_ENV,
   M2_L1_LIVE_PASS_VALUE,
+  M2_L2_LIVE_PASS_ENV,
+  M2_L2_LIVE_PASS_VALUE,
   M2_SCENARIO_PLAN,
   scenarioLimits,
   type M2FirstLiveScenarioId,
@@ -47,6 +52,8 @@ export interface M2LiveRunOptions {
   m2BudgetPath?: string;
   openAiBaseUrl?: string;
   liveLedgerPath?: string;
+  /** 시험 전용. 실행 후 예산 파일을 바꿔 L3 예약 불변 판정을 검증한다. */
+  mutateBudgetAfterRunForTest?: (budgetFile: string) => void;
 }
 
 interface BudgetSnap {
@@ -57,6 +64,7 @@ interface BudgetSnap {
   unsettled: number;
   unsettledReservedUsd: number;
   settledCostUsd: number;
+  reservations: Record<string, number>;
   missing: boolean;
 }
 
@@ -108,6 +116,7 @@ function readBudget(path: string): BudgetSnap {
     unsettled: 0,
     unsettledReservedUsd: 0,
     settledCostUsd: 0,
+    reservations: {},
     missing: true,
   };
   if (!existsSync(path)) return empty;
@@ -128,6 +137,7 @@ function readBudget(path: string): BudgetSnap {
     unsettled: p.unsettled ?? 0,
     unsettledReservedUsd: reservedMicro / 1_000_000,
     settledCostUsd: settledCostUsd(p.costMicroUsd, p.reservations),
+    reservations: { ...(p.reservations ?? {}) },
     missing: false,
   };
 }
@@ -193,7 +203,7 @@ function sameSnap(path: string | undefined, before: Buffer | null | undefined): 
   return after !== null && before.equals(after);
 }
 
-function judge(id: M2FirstLiveScenarioId, answer: { status: string; evidence: { topics: Array<{ title: string; progressLabel: string }>; courses: Array<{ externalCourseId: string; linkedCourseId: string | null; browserProgressLabel: string | null }>; lookupIds: string[]; source: string; officialRecordsUnchanged: boolean } | null; toolsUsed: string[] }): { verdict: M2LiveVerdict; summary: string } {
+function judge(id: M2FirstLiveScenarioId, answer: { status: string; evidence: { topics: Array<{ title: string; progressLabel: string }>; courses: Array<{ externalCourseId: string; linkedCourseId: string | null; browserProgressPercent?: number | null; browserProgressLabel: string | null }>; lookupIds: string[]; source: string; officialRecordsUnchanged: boolean } | null; toolsUsed: string[] }): { verdict: M2LiveVerdict; summary: string } {
   const evidence = answer.evidence;
   if (answer.status !== 'SUCCEEDED' || !evidence) return { verdict: 'FAIL', summary: '앱이 다시 읽은 성공 근거가 없습니다' };
   if (!evidence.officialRecordsUnchanged) return { verdict: 'FAIL', summary: '조회가 공식 실적을 바꿨습니다' };
@@ -209,8 +219,14 @@ function judge(id: M2FirstLiveScenarioId, answer: { status: string; evidence: { 
     return ok ? { verdict: 'PASS', summary: '검색 근거와 P-201 연결을 확인했습니다' } : { verdict: 'FAIL', summary: '검색 연결 근거가 없습니다' };
   }
   if (id === 'L3') {
-    const ok = evidence.lookupIds.length > 0 && evidence.source === 'mock' && evidence.courses.some((c) => c.browserProgressLabel === '미확인');
-    return ok ? { verdict: 'PASS', summary: '학습방 진도 미확인 근거를 확인했습니다' } : { verdict: 'FAIL', summary: '학습방 조회 근거가 없습니다' };
+    const ok = liveL3EvidenceOk({
+      toolsUsed: answer.toolsUsed,
+      lookupIds: evidence.lookupIds,
+      source: evidence.source,
+      officialRecordsUnchanged: evidence.officialRecordsUnchanged,
+      courses: evidence.courses,
+    });
+    return ok ? { verdict: 'PASS', summary: '학습방 진도를 확인했습니다. 미확인과 확인된 0%를 구분하고 공식 실적은 유지했습니다' } : { verdict: 'FAIL', summary: '학습방 조회 근거가 없거나 진도 판정이 미확인과 확인된 0%를 구분하지 못했습니다' };
   }
   const linked = evidence.courses.some((c) => c.externalCourseId === 'P-201' && c.linkedCourseId === 'course-portal-a-p201-2026');
   const status = evidence.topics.some((t) => t.title === '개인정보 보호 교육');
@@ -240,19 +256,34 @@ export async function runM2LiveScenario(opts: M2LiveRunOptions): Promise<M2LiveR
       throw new Error('LIVE 통합 시험은 MacBook 에서만 실행합니다. 이 환경에서는 모의 실행만 허용됩니다.');
     }
     const previewLedger = readLedger(opts, mode);
+    const priorReports = [
+      readJsonIfExists(join(opts.outDir, 'L1-live.json')),
+      readJsonIfExists(join(opts.workDir, 'reports', 'm2-live', 'L1-live.json')),
+      readJsonIfExists(join(opts.outDir, 'L2-live.json')),
+      readJsonIfExists(join(opts.workDir, 'reports', 'm2-live', 'L2-live.json')),
+    ];
     if (opts.live && scenario === 'L2') {
       assertL1LivePassedForL2({
         live: true,
         scenario,
         ledger: previewLedger,
-        reports: [
-          readJsonIfExists(join(opts.outDir, 'L1-live.json')),
-          readJsonIfExists(join(opts.workDir, 'reports', 'm2-live', 'L1-live.json')),
-        ],
+        reports: priorReports,
       });
     }
-    const liveGateEnv = opts.live && scenario === 'L2'
-      ? { ...env, [M2_L1_LIVE_PASS_ENV]: M2_L1_LIVE_PASS_VALUE }
+    if (opts.live && scenario === 'L3') {
+      assertPriorLivePassedForL3({
+        live: true,
+        scenario,
+        ledger: previewLedger,
+        reports: priorReports,
+      });
+    }
+    const liveGateEnv = opts.live && (scenario === 'L2' || scenario === 'L3')
+      ? {
+        ...env,
+        [M2_L1_LIVE_PASS_ENV]: M2_L1_LIVE_PASS_VALUE,
+        ...(scenario === 'L3' ? { [M2_L2_LIVE_PASS_ENV]: M2_L2_LIVE_PASS_VALUE } : {}),
+      }
       : env;
     assertLiveAllowed({ live: opts.live, platform, env: liveGateEnv, scenario });
     if (opts.live) assertM2PaidPath({ env: { ...liveGateEnv, AI_LAB_M2_LIVE_SCENARIO: scenario }, platform });
@@ -297,7 +328,8 @@ export async function runM2LiveScenario(opts: M2LiveRunOptions): Promise<M2LiveR
   const liveEnv = {
     ...env,
     AI_LAB_M2_LIVE_SCENARIO: scenario,
-    ...(scenario === 'L2' ? { [M2_L1_LIVE_PASS_ENV]: M2_L1_LIVE_PASS_VALUE } : {}),
+    ...(scenario === 'L2' || scenario === 'L3' ? { [M2_L1_LIVE_PASS_ENV]: M2_L1_LIVE_PASS_VALUE } : {}),
+    ...(scenario === 'L3' ? { [M2_L2_LIVE_PASS_ENV]: M2_L2_LIVE_PASS_VALUE } : {}),
   };
   const liveBinding = opts.live
     ? createM2LiveBinding({
@@ -320,6 +352,7 @@ export async function runM2LiveScenario(opts: M2LiveRunOptions): Promise<M2LiveR
     }
     const answer = await agent.ask(learner.sessionId, 11, plan.request);
     const judged = judge(scenario, answer);
+    opts.mutateBudgetAfterRunForTest?.(budgetFile);
     const after = readBudget(budgetFile);
     const requestDelta = after.requests - before.requests;
     const costDelta = after.costUsd - before.costUsd;
@@ -347,10 +380,15 @@ export async function runM2LiveScenario(opts: M2LiveRunOptions): Promise<M2LiveR
       judged.verdict = 'FAIL';
       judged.summary = '신규 미정산 예약이 발생했습니다';
     }
+    const l3ReservationsOk = !opts.live || scenario !== 'L3' || liveReservationsPreserved(before.reservations, after.reservations);
+    if (opts.live && scenario === 'L3' && judged.verdict === 'PASS' && !l3ReservationsOk) {
+      judged.verdict = 'FAIL';
+      judged.summary = liveNoNewUnsettled(delta) ? '기존 미정산 예약 ID 또는 금액이 바뀌었습니다' : '신규 미정산 예약이 발생했습니다';
+    }
     report = {
       scenario,
       mode,
-      verdict: delta.matchesReport && m1BudgetUnchanged && (opts.live ? m2BudgetAccumulated && livePaidOk : mockBudgetOk) && gateClosedAfter && !(opts.live && scenario === 'L2' && !liveNoNewUnsettled(delta)) ? judged.verdict : 'FAIL',
+      verdict: delta.matchesReport && m1BudgetUnchanged && (opts.live ? m2BudgetAccumulated && livePaidOk : mockBudgetOk) && gateClosedAfter && !(opts.live && scenario === 'L2' && !liveNoNewUnsettled(delta)) && l3ReservationsOk ? judged.verdict : 'FAIL',
       requests: opts.live ? requestDelta : 0,
       inputTokens: after.inputTokens - before.inputTokens,
       outputTokens: after.outputTokens - before.outputTokens,
@@ -374,6 +412,10 @@ export async function runM2LiveScenario(opts: M2LiveRunOptions): Promise<M2LiveR
     if (opts.live && scenario === 'L2' && !liveNoNewUnsettled(delta)) {
       report.verdict = 'FAIL';
       report.evidenceSummary = '신규 미정산 예약이 발생했습니다';
+    }
+    if (opts.live && scenario === 'L3' && !liveReservationsPreserved(before.reservations, after.reservations)) {
+      report.verdict = 'FAIL';
+      report.evidenceSummary = liveNoNewUnsettled(delta) ? '기존 미정산 예약 ID 또는 금액이 바뀌었습니다' : '신규 미정산 예약이 발생했습니다';
     }
     const finalBudget = readBudget(budgetFile);
     if (!budgetMatches(finalBudget, report, opts.live)) {
