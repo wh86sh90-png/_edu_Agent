@@ -174,7 +174,7 @@ describe('M2 MOCK 과 LIVE ledger 분리', () => {
     expect(server.requests).toBe(0);
   });
 
-  it('LIVE L2 는 이번 실측 대상이 아니라 호출 전에 거부한다', async () => {
+  it('LIVE L2 는 L1 PASS 없이 호출 전에 거부한다', async () => {
     await expect(runM2LiveScenario({
       live: true,
       scenario: 'L2',
@@ -182,10 +182,139 @@ describe('M2 MOCK 과 LIVE ledger 분리', () => {
       outDir: join(dir, 'out-l2'),
       platform: 'darwin',
       env: { ...LIVE_ENV, AI_LAB_ALLOW_M2_SCENARIO: 'USER_APPROVED_COST:L2' },
+      liveLedgerPath: join(dir, 'lab', 'm2-live-run-ledger.json'),
       loadKey: async () => {
         throw new Error('L2 LIVE 에서 키를 읽으면 안 됩니다');
       },
-    })).rejects.toThrow(/L1/);
+    })).rejects.toThrow(/L1 PASS/);
     expect(server.requests).toBe(0);
+  });
+
+  it('LIVE L3 는 이번 실측 대상이 아니라 호출 전에 거부한다', async () => {
+    await expect(runM2LiveScenario({
+      live: true,
+      scenario: 'L3',
+      workDir: dir,
+      outDir: join(dir, 'out-l3'),
+      platform: 'darwin',
+      env: { ...LIVE_ENV, AI_LAB_ALLOW_M2_SCENARIO: 'USER_APPROVED_COST:L3' },
+      liveLedgerPath: join(dir, 'lab', 'm2-live-run-ledger.json'),
+      loadKey: async () => {
+        throw new Error('L3 LIVE 에서 키를 읽으면 안 됩니다');
+      },
+    })).rejects.toThrow(/L1·L2/);
+    expect(server.requests).toBe(0);
+  });
+
+  it('MOCK L2 는 유료 호출 없이 검색 근거와 P-201 연결을 확인한다', async () => {
+    const outDir = join(dir, 'out-mock-l2');
+    const report = await runM2LiveScenario({
+      live: false,
+      scenario: 'L2',
+      workDir: dir,
+      outDir,
+      m1BudgetPath: realM1,
+      m2BudgetPath: realM2,
+    });
+    expect(report.verdict).toBe('PASS');
+    expect(report.paidCalls).toBe(0);
+    expect(report.requests).toBe(0);
+    expect(report.toolsUsed).toContain('search_recognized_courses');
+    expect(report.evidenceSummary).toMatch(/P-201/);
+  });
+
+  it('LIVE L1 PASS 이후 모의 응답 L2 는 검색·연결을 확인하고 기존 미정산 예약을 유지한다', async () => {
+    const liveLedgerPath = join(dir, 'lab', 'm2-live-run-ledger.json');
+    const liveBudget = join(dir, 'lab', 'temp-live-budget.json');
+    mkdirSync(join(dir, 'lab'), { recursive: true });
+    writeFileSync(liveBudget, JSON.stringify({
+      version: 1,
+      requests: 4,
+      catalogRequests: 0,
+      costMicroUsd: 824,
+      inputTokens: 1365,
+      outputTokens: 122,
+      unsettled: 1,
+      reservations: { leftover: 624 },
+    }));
+    const liveL1 = await runM2LiveScenario({
+      live: true,
+      scenario: 'L1',
+      workDir: join(dir, 'live-l1'),
+      outDir: join(dir, 'out-l1'),
+      platform: 'darwin',
+      env: LIVE_ENV,
+      m1BudgetPath: realM1,
+      m2BudgetPath: liveBudget,
+      openAiBaseUrl: server.baseUrl,
+      loadKey: async () => server.expectedKey,
+      liveLedgerPath,
+    });
+    expect(liveL1.verdict).toBe('PASS');
+    const afterL1 = JSON.parse(readFileSync(liveBudget, 'utf8')) as { unsettled: number; reservations: Record<string, number> };
+    expect(afterL1.unsettled).toBe(1);
+    expect(afterL1.reservations.leftover).toBe(624);
+
+    const liveL2 = await runM2LiveScenario({
+      live: true,
+      scenario: 'L2',
+      workDir: join(dir, 'live-l2'),
+      outDir: join(dir, 'out-l2-pass'),
+      platform: 'darwin',
+      env: { ...LIVE_ENV, AI_LAB_ALLOW_M2_SCENARIO: 'USER_APPROVED_COST:L2' },
+      m1BudgetPath: realM1,
+      m2BudgetPath: liveBudget,
+      openAiBaseUrl: server.baseUrl,
+      loadKey: async () => server.expectedKey,
+      liveLedgerPath,
+    });
+    expect(liveL2.verdict).toBe('PASS');
+    expect(liveL2.paidCalls).toBeGreaterThan(0);
+    expect(liveL2.toolsUsed).toContain('search_recognized_courses');
+    expect(liveL2.budgetDelta.unsettledCountAfter).toBe(1);
+    const afterL2 = JSON.parse(readFileSync(liveBudget, 'utf8')) as { unsettled: number; reservations: Record<string, number> };
+    expect(afterL2.unsettled).toBe(1);
+    expect(afterL2.reservations.leftover).toBe(624);
+    expect(server.hosts.every((host) => host.startsWith('127.0.0.1'))).toBe(true);
+  });
+
+  it('LIVE L2 는 신규 미정산 예약이 있으면 PASS 하지 않는다', async () => {
+    const liveLedgerPath = join(dir, 'lab', 'm2-live-run-ledger.json');
+    const liveBudget = join(dir, 'lab', 'temp-live-budget.json');
+    mkdirSync(join(dir, 'lab'), { recursive: true });
+    writeFileSync(liveLedgerPath, JSON.stringify({ running: null, done: ['L1'], lastVerdict: { L1: 'PASS' } }));
+    writeFileSync(liveBudget, JSON.stringify({
+      version: 1,
+      requests: 4,
+      catalogRequests: 0,
+      costMicroUsd: 824,
+      inputTokens: 1365,
+      outputTokens: 122,
+      unsettled: 1,
+      reservations: { leftover: 624 },
+    }));
+    server.omitUsage = true;
+    try {
+      const liveL2 = await runM2LiveScenario({
+        live: true,
+        scenario: 'L2',
+        workDir: join(dir, 'live-l2-unsettled'),
+        outDir: join(dir, 'out-l2-unsettled'),
+        platform: 'darwin',
+        env: { ...LIVE_ENV, AI_LAB_ALLOW_M2_SCENARIO: 'USER_APPROVED_COST:L2' },
+        m1BudgetPath: realM1,
+        m2BudgetPath: liveBudget,
+        openAiBaseUrl: server.baseUrl,
+        loadKey: async () => server.expectedKey,
+        liveLedgerPath,
+      });
+      expect(liveL2.verdict).toBe('FAIL');
+      expect(liveL2.evidenceSummary).toMatch(/신규 미정산/);
+      const after = JSON.parse(readFileSync(liveBudget, 'utf8')) as { unsettled: number; reservations: Record<string, number> };
+      expect(after.unsettled).toBeGreaterThan(1);
+      expect(after.reservations.leftover).toBe(624);
+    } finally {
+      server.omitUsage = false;
+    }
   });
 });

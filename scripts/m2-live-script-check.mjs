@@ -1,6 +1,6 @@
 // CI와 로컬에서 사용자 스크립트 경로를 검증한다. 실제 OpenAI와 실제 기관은 쓰지 않는다.
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -46,6 +46,16 @@ if (liveRefuse.status === 0) throw new Error('리눅스 LIVE 가 거부되지 �
 if (!`${liveRefuse.stderr}${liveRefuse.stdout}`.includes('MacBook')) {
   throw new Error(`리눅스 LIVE 거부 사유가 다릅니다: ${liveRefuse.stderr}`);
 }
+const liveL2Refuse = await run(['--live', '--scenario=L2', `--out=${mkdtempSync(join(tmpdir(), 'm2-script-l2-linux-'))}`]);
+if (liveL2Refuse.status === 0) throw new Error('리눅스 LIVE L2 가 거부되지 않았습니다');
+if (!`${liveL2Refuse.stderr}${liveL2Refuse.stdout}`.includes('MacBook')) {
+  throw new Error(`리눅스 LIVE L2 거부 사유가 다릅니다: ${liveL2Refuse.stderr}${liveL2Refuse.stdout}`);
+}
+const liveL3Refuse = await run(['--live', '--scenario=L3', `--out=${mkdtempSync(join(tmpdir(), 'm2-script-l3-linux-'))}`]);
+if (liveL3Refuse.status === 0) throw new Error('리눅스 LIVE L3 가 거부되지 않았습니다');
+if (!`${liveL3Refuse.stderr}${liveL3Refuse.stdout}`.includes('L1·L2') && !`${liveL3Refuse.stderr}${liveL3Refuse.stdout}`.includes('MacBook')) {
+  throw new Error(`리눅스 LIVE L3 거부 사유가 다릅니다: ${liveL3Refuse.stderr}${liveL3Refuse.stdout}`);
+}
 
 let requests = 0;
 const server = createServer((req, res) => {
@@ -72,13 +82,26 @@ const server = createServer((req, res) => {
         return;
       }
     }
+    const userText = (() => {
+      try {
+        const input = JSON.parse(raw).input ?? [];
+        const joined = input.filter((row) => row?.role === 'user').map((row) => (typeof row.content === 'string' ? row.content : '')).join('\n');
+        const at = joined.lastIndexOf('사용자 요청:');
+        return (at >= 0 ? joined.slice(at + '사용자 요청:'.length) : joined).trim();
+      } catch {
+        return raw;
+      }
+    })();
+    const wantsSearch = /찾아|검색|인정\s*과정/.test(userText);
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     if (needTool) {
-      const item = { type: 'function_call', id: 'fc_1', call_id: `call_${requests}`, name: 'read_own_status', arguments: '{}' };
+      const item = wantsSearch
+        ? { type: 'function_call', id: 'fc_1', call_id: `call_${requests}`, name: 'search_recognized_courses', arguments: JSON.stringify({ query: '개인정보 보호' }) }
+        : { type: 'function_call', id: 'fc_1', call_id: `call_${requests}`, name: 'read_own_status', arguments: '{}' };
       res.end(`data: ${JSON.stringify({ type: 'response.output_item.done', item })}\n\ndata: ${JSON.stringify({ type: 'response.completed', response: { output: [item], usage } })}\n\n`);
       return;
     }
-    const text = '현황을 확인했습니다';
+    const text = wantsSearch ? '인정 과정을 확인했습니다' : '현황을 확인했습니다';
     res.end(`data: ${JSON.stringify({ type: 'response.output_text.delta', delta: text })}\n\ndata: ${JSON.stringify({ type: 'response.completed', response: { output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }], usage } })}\n\n`);
   });
 });
@@ -136,14 +159,82 @@ if (!`${concurrent.stderr}${concurrent.stdout}`.includes('이미 실행 중')) {
   throw new Error(`LIVE 동시 실행 거부 사유가 다릅니다: ${concurrent.stderr}${concurrent.stdout}`);
 }
 if (requests !== paidBeforeRerun) throw new Error('거부된 LIVE 동시 실행에서 모의 요청이 늘었습니다');
-const l2Live = await run(
-  ['--live', '--scenario=L2', `--out=${mkdtempSync(join(tmpdir(), 'm2-script-l2-live-'))}`, `--test-mock-openai=http://127.0.0.1:${port}/v1`],
-  { ...settleEnv, AI_LAB_ALLOW_M2_SCENARIO: 'USER_APPROVED_COST:L2' },
+try { unlinkSync(`${liveLedgerPath}.lock`); } catch { /* 동시 실행 검사용 잠금을 해제한다 */ }
+const l2NoPassLedger = mkdtempSync(join(tmpdir(), 'm2-script-l2-nopass-ledger-'));
+const l2NoPass = await run(
+  ['--live', '--scenario=L2', `--out=${mkdtempSync(join(tmpdir(), 'm2-script-l2-nopass-'))}`, `--test-mock-openai=http://127.0.0.1:${port}/v1`],
+  { ...settleEnv, AI_LAB_ALLOW_M2_SCENARIO: 'USER_APPROVED_COST:L2', AI_LAB_M2_LIVE_LEDGER_PATH: join(l2NoPassLedger, 'm2-live-run-ledger.json') },
 );
-if (l2Live.status === 0) throw new Error('LIVE L2 가 거부되지 않았습니다');
-if (!`${l2Live.stderr}${l2Live.stdout}`.includes('L1')) {
-  throw new Error(`LIVE L2 거부 사유가 다릅니다: ${l2Live.stderr}${l2Live.stdout}`);
+if (l2NoPass.status === 0) throw new Error('L1 PASS 없는 LIVE L2 가 거부되지 않았습니다');
+if (!`${l2NoPass.stderr}${l2NoPass.stdout}`.includes('L1 PASS')) {
+  throw new Error(`L1 PASS 없는 LIVE L2 거부 사유가 다릅니다: ${l2NoPass.stderr}${l2NoPass.stdout}`);
 }
 if (requests !== paidBeforeRerun) throw new Error('거부된 LIVE L2 에서 모의 요청이 늘었습니다');
+
+writeFileSync(liveLedgerPath, `${JSON.stringify({ running: null, done: ['L1'], lastVerdict: { L1: 'PASS' } }, null, 2)}\n`);
+const l2Out = mkdtempSync(join(tmpdir(), 'm2-script-l2-settle-'));
+const l2Settled = await run(
+  ['--live', '--scenario=L2', `--out=${l2Out}`, `--test-mock-openai=http://127.0.0.1:${port}/v1`],
+  { ...settleEnv, AI_LAB_ALLOW_M2_SCENARIO: 'USER_APPROVED_COST:L2' },
+);
+if (l2Settled.status !== 0) {
+  server.close();
+  console.error(l2Settled.stdout, l2Settled.stderr);
+  throw new Error('모의 응답 L2 정산 스크립트가 실패했습니다');
+}
+const l2Report = JSON.parse(readFileSync(join(l2Out, 'L2-live.json'), 'utf8'));
+if (l2Report.verdict !== 'PASS' || l2Report.requests < 1 || !(l2Report.toolsUsed ?? []).includes('search_recognized_courses')) {
+  throw new Error('모의 응답 L2 판정 또는 검색 도구가 올바르지 않습니다');
+}
+const paidAfterL2 = requests;
+const l3Live = await run(
+  ['--live', '--scenario=L3', `--out=${mkdtempSync(join(tmpdir(), 'm2-script-l3-live-'))}`, `--test-mock-openai=http://127.0.0.1:${port}/v1`],
+  { ...settleEnv, AI_LAB_ALLOW_M2_SCENARIO: 'USER_APPROVED_COST:L3' },
+);
+if (l3Live.status === 0) throw new Error('LIVE L3 가 거부되지 않았습니다');
+if (!`${l3Live.stderr}${l3Live.stdout}`.includes('L1·L2')) {
+  throw new Error(`LIVE L3 거부 사유가 다릅니다: ${l3Live.stderr}${l3Live.stdout}`);
+}
+if (requests !== paidAfterL2) throw new Error('거부된 LIVE L3 에서 모의 요청이 늘었습니다');
 server.close();
+
+let unsettledRequests = 0;
+const unsettledServer = createServer((req, res) => {
+  const key = String(req.headers.authorization ?? '').replace(/^Bearer /, '');
+  if (key !== 'mock-key-000000000000000000') {
+    res.writeHead(401);
+    res.end('{}');
+    return;
+  }
+  let raw = '';
+  req.on('data', (chunk) => { raw += chunk; });
+  req.on('end', () => {
+    unsettledRequests += 1;
+    const needTool = !raw.includes('function_call_output');
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    if (needTool) {
+      const item = { type: 'function_call', id: 'fc_1', call_id: `call_${unsettledRequests}`, name: 'search_recognized_courses', arguments: JSON.stringify({ query: '개인정보 보호' }) };
+      res.end(`data: ${JSON.stringify({ type: 'response.output_item.done', item })}\n\ndata: ${JSON.stringify({ type: 'response.completed', response: { output: [item] } })}\n\n`);
+      return;
+    }
+    const text = '인정 과정을 확인했습니다';
+    res.end(`data: ${JSON.stringify({ type: 'response.output_text.delta', delta: text })}\n\ndata: ${JSON.stringify({ type: 'response.completed', response: { output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }] } })}\n\n`);
+  });
+});
+await new Promise((resolve) => unsettledServer.listen(0, '127.0.0.1', resolve));
+const unsettledPort = unsettledServer.address().port;
+const unsettledLedgerDir = mkdtempSync(join(tmpdir(), 'm2-script-l2-unsettled-ledger-'));
+const unsettledLedgerPath = join(unsettledLedgerDir, 'm2-live-run-ledger.json');
+writeFileSync(unsettledLedgerPath, `${JSON.stringify({ running: null, done: ['L1'], lastVerdict: { L1: 'PASS' } }, null, 2)}\n`);
+const unsettledOut = mkdtempSync(join(tmpdir(), 'm2-script-l2-unsettled-'));
+const unsettledRun = await run(
+  ['--live', '--scenario=L2', `--out=${unsettledOut}`, `--test-mock-openai=http://127.0.0.1:${unsettledPort}/v1`],
+  { ...settleEnv, AI_LAB_ALLOW_M2_SCENARIO: 'USER_APPROVED_COST:L2', AI_LAB_M2_LIVE_LEDGER_PATH: unsettledLedgerPath },
+);
+unsettledServer.close();
+if (unsettledRun.status === 0) throw new Error('신규 미정산 예약이 있는 LIVE L2 가 PASS 했습니다');
+const unsettledReport = JSON.parse(readFileSync(join(unsettledOut, 'L2-live.json'), 'utf8'));
+if (unsettledReport.verdict === 'PASS' || !`${unsettledReport.evidenceSummary}${unsettledReport.failureReason}`.includes('미정산')) {
+  throw new Error(`신규 미정산 예약 L2 판정이 올바르지 않습니다: ${unsettledReport.verdict} ${unsettledReport.evidenceSummary}`);
+}
 console.log('M2 LIVE 스크립트 경로 검증 통과');

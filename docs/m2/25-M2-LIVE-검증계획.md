@@ -3,8 +3,9 @@
 - 작성: 2026-12-31 (KST)
 - 대상: 승인 후 MacBook. 실제 모델 `gpt-6-luna` + 루프백 모의 기관 A·B + 가상 계정
 - 이 문서의 수치는 예상과 강제 상한이다. 실측 결과가 아니다.
-- 이번 준비 실행의 유료 호출은 0회다. LIVE 항목은 모두 NOT TESTED다.
-- 다음 LIVE 실측 대상은 모의 기관 L1만이다. 최대 4회, 예상 최대 비용 $0.0048.
+- 이번 준비 실행의 유료 호출은 0회다. LIVE L2는 NOT TESTED다.
+- MacBook LIVE L1 1차는 사용자 보고 FAIL, 2차는 사용자 보고 PASS다. Linux LIVE L1은 NOT TESTED다.
+- 다음 LIVE 실측 대상은 모의 기관 L2만이다. 최대 5회, 추가 예상 최대 비용 $0.0060. L1 LIVE PASS 이후에만 연다.
 - MacBook MOCK L1~L4는 사용자가 기준 커밋 `fa6840221c3ab70b8dc294ce04982da300a15a92`에서 PASS, 실제 API 호출 0, 비용 0을 보고했다.
 - 준비 내용: [24-M2-LIVE-실측준비.md](./24-M2-LIVE-실측준비.md)
 - 승인 후 절차: [26-M2-LIVE-승인후-절차.md](./26-M2-LIVE-승인후-절차.md)
@@ -113,7 +114,7 @@ LIVE PASS는 유료 호출이 1회 이상이고 시나리오 상한을 지킨 �
 
 MOCK ledger와 LIVE ledger는 분리한다. MOCK 기록은 출력 디렉터리, LIVE 기록은 사용자 데이터 고정 파일에 둔다. MOCK 성공 기록이 LIVE 실행을 막지 않는다. LIVE는 PASS 또는 FAIL 이후 재실행 승인 없이 다시 실행하지 않는다. `--out` 변경과 동시 실행도 막는다. 재실행 승인 값은 `AI_LAB_ALLOW_M2_LIVE_RERUN=USER_APPROVED_RERUN:<시나리오>`이며 기본값은 닫힘이다.
 
-이번 준비의 다음 LIVE 실측은 L1만이다. L2~L4 LIVE와 L5 이후는 열지 않는다.
+이번 준비의 다음 LIVE 실측은 L2만이다. L2 PASS는 유료 호출 1회 이상, 시나리오 상한 5회 이하, 검색 도구·모의 기관 검색·인정 과정 연결, 신규 미정산 예약 없음을 본다. 기존 미정산 예약은 유지한다. L3~L4 LIVE와 L5 이후는 열지 않는다.
 
 실제 기관 접속과 실제 수강 신청은 이 계획의 범위 밖이며 계속 BLOCKED다.
 
@@ -122,7 +123,9 @@ MOCK ledger와 LIVE ledger는 분리한다. MOCK 기록은 출력 디렉터리, 
 | 구분 | 결과 |
 | --- | --- |
 | MacBook MOCK L1~L4 | 사용자 보고 PASS. 기준 커밋 `fa6840221c3ab70b8dc294ce04982da300a15a92`. 실제 API 호출 0, 비용 0 |
-| LIVE L1 | NOT TESTED |
+| MacBook LIVE L1 1차 | 사용자 보고 FAIL. 커밋 `32a84b63fa9f7366e15c513c1ddc5fe075770882`. API 2회, 입력 421, 출력 16, 정산 $0.000675, 미정산 예약 $0.000624 |
+| MacBook LIVE L1 2차 | 사용자 보고 PASS. 커밋 `0bed938adc170ee73862193069967cb6155a2e3a`. API 2회, `read_own_status` 1회, 입력 944, 출력 106, 이번 비용 $0.000149. M2 누적 4회/$0.000824. 정산 $0.000200, 기존 미정산 1건/$0.000624 유지, 신규 미정산 0 |
+| Linux LIVE L1 | NOT TESTED |
 | LIVE L2 | NOT TESTED |
 | LIVE L3 | NOT TESTED |
 | LIVE L4 | NOT TESTED |

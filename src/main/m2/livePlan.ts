@@ -8,9 +8,11 @@ export type M2ScenarioId = (typeof M2_SCENARIO_IDS)[number];
 export const M2_FIRST_LIVE_SCENARIOS = ['L1', 'L2', 'L3', 'L4'] as const;
 export type M2FirstLiveScenarioId = (typeof M2_FIRST_LIVE_SCENARIOS)[number];
 
-/** 이번 준비에서 여는 LIVE 실측 대상. L2 이후 LIVE 는 열지 않는다. */
-export const M2_CURRENT_LIVE_SCENARIOS = ['L1'] as const;
+/** 이번 준비에서 여는 LIVE 실측 대상. L3 이후 LIVE 는 열지 않는다. */
+export const M2_CURRENT_LIVE_SCENARIOS = ['L1', 'L2'] as const;
 export type M2CurrentLiveScenarioId = (typeof M2_CURRENT_LIVE_SCENARIOS)[number];
+export const M2_L1_LIVE_PASS_ENV = 'AI_LAB_M2_L1_LIVE_PASS';
+export const M2_L1_LIVE_PASS_VALUE = 'USER_CONFIRMED_L1_PASS';
 
 export const M2_SCENARIO_GATE = 'AI_LAB_ALLOW_M2_SCENARIO';
 export const M2_LIVE_RERUN_ENV = 'AI_LAB_ALLOW_M2_LIVE_RERUN';
@@ -72,6 +74,55 @@ export function livePassAllowed(input: { paidCalls: number; modelCalls: number; 
   return input.paidCalls >= 1 && input.modelCalls <= cap && input.paidCalls <= cap;
 }
 
+/** 기존 미정산 예약은 유지하고, 신규 미정산 예약만 거부한다. */
+export function liveNoNewUnsettled(input: {
+  unsettledCountBefore: number;
+  unsettledCountAfter: number;
+  unsettledReservedUsdBefore: number;
+  unsettledReservedUsdAfter: number;
+}): boolean {
+  return input.unsettledCountAfter <= input.unsettledCountBefore
+    && input.unsettledReservedUsdAfter <= input.unsettledReservedUsdBefore + 1e-12;
+}
+
+export interface M2LiveLedgerView {
+  done?: string[];
+  lastVerdict?: Record<string, string>;
+}
+
+export function l1LivePassState(ledger: M2LiveLedgerView | null | undefined): boolean | null {
+  const verdict = ledger?.lastVerdict?.L1;
+  if (verdict === 'PASS') return true;
+  if (verdict === 'FAIL' || verdict === 'BLOCKED') return false;
+  return null;
+}
+
+export function reportShowsL1LivePass(report: { scenario?: string; mode?: string; verdict?: string } | null | undefined): boolean {
+  return report?.scenario === 'L1' && report?.mode === 'live' && report?.verdict === 'PASS';
+}
+
+export function reportShowsL1LiveFail(report: { scenario?: string; mode?: string; verdict?: string } | null | undefined): boolean {
+  return report?.scenario === 'L1' && report?.mode === 'live' && (report?.verdict === 'FAIL' || report?.verdict === 'BLOCKED');
+}
+
+/** LIVE L2 는 L1 LIVE PASS 이후에만 연다. ledger 판정이 없으면 최신 L1 LIVE 보고서를 본다. */
+export function assertL1LivePassedForL2(input: {
+  live: boolean;
+  scenario: string;
+  ledger?: M2LiveLedgerView | null;
+  reports?: Array<{ scenario?: string; mode?: string; verdict?: string } | null | undefined>;
+}): void {
+  if (!input.live || input.scenario !== 'L2') return;
+  const fromLedger = l1LivePassState(input.ledger);
+  if (fromLedger === true) return;
+  if (fromLedger === false) throw new Error('LIVE L2 는 LIVE L1 PASS 이후에만 실행합니다.');
+  for (const report of input.reports ?? []) {
+    if (reportShowsL1LivePass(report)) return;
+    if (reportShowsL1LiveFail(report)) throw new Error('LIVE L2 는 LIVE L1 PASS 이후에만 실행합니다.');
+  }
+  throw new Error('LIVE L2 는 LIVE L1 PASS 이후에만 실행합니다.');
+}
+
 export function parseM2LiveArgs(argv: string[]): { live: boolean; scenario: string; outDir: string } {
   const live = argv.includes('--live');
   const scenarioEq = argv.find((a) => a.startsWith('--scenario='));
@@ -95,7 +146,7 @@ export function assertSingleScenario(scenario: string): M2FirstLiveScenarioId {
 
 export function assertCurrentLiveScenario(scenario: string): M2CurrentLiveScenarioId {
   const id = assertSingleScenario(scenario);
-  if (!isCurrentLiveScenario(id)) throw new Error(`이번 LIVE 실측 대상은 L1 입니다. ${id} LIVE 는 실행하지 않습니다.`);
+  if (!isCurrentLiveScenario(id)) throw new Error(`이번 LIVE 실측 대상은 L1·L2 입니다. ${id} LIVE 는 실행하지 않습니다.`);
   return id;
 }
 
@@ -135,7 +186,10 @@ export function assertLiveAllowed(input: { live: boolean; platform: string; env:
     throw new Error(`LIVE 시나리오 ${input.scenario} 는 별도 승인(${M2_SCENARIO_GATE}=${expected})이 필요합니다.`);
   }
   if (!isCurrentLiveScenario(input.scenario)) {
-    throw new Error(`이번 LIVE 실측 대상은 L1 입니다. ${input.scenario} LIVE 는 실행하지 않습니다.`);
+    throw new Error(`이번 LIVE 실측 대상은 L1·L2 입니다. ${input.scenario} LIVE 는 실행하지 않습니다.`);
+  }
+  if (input.scenario === 'L2' && input.env[M2_L1_LIVE_PASS_ENV] !== M2_L1_LIVE_PASS_VALUE) {
+    throw new Error('LIVE L2 는 LIVE L1 PASS 이후에만 실행합니다.');
   }
 }
 

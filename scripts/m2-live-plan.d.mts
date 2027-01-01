@@ -1,5 +1,8 @@
 export const M2_SCENARIO_IDS: string[];
 export const M2_FIRST_LIVE_SCENARIOS: string[];
+export const M2_CURRENT_LIVE_SCENARIOS: string[];
+export const M2_L1_LIVE_PASS_ENV: string;
+export const M2_L1_LIVE_PASS_VALUE: string;
 export const M2_SCENARIO_MAX: Record<string, number>;
 export const M2_SCENARIO_MAX_SUM: number;
 export const M2_PLAN_MAX_REQUESTS: number;
@@ -12,5 +15,7 @@ export function assertSingleScenario(scenario: string): string;
 export function assertCurrentLiveScenario(scenario: string): string;
 export function liveRerunApproved(env: Record<string, string | undefined>, scenario: string): boolean;
 export function livePassAllowed(input: { paidCalls: number; modelCalls: number; scenario: string }): boolean;
+export function liveNoNewUnsettled(input: { unsettledCountBefore: number; unsettledCountAfter: number; unsettledReservedUsdBefore: number; unsettledReservedUsdAfter: number }): boolean;
+export function assertL1LivePassedForL2(input: { live: boolean; scenario: string; ledger?: { done?: string[]; lastVerdict?: Record<string, string> } | null; reports?: Array<{ scenario?: string; mode?: string; verdict?: string } | null | undefined> }): void;
 export function assertLiveAllowed(input: { live: boolean; platform: string; env: Record<string, string | undefined>; scenario: string }): void;
 export function scenarioMaxSum(): number;

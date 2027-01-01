@@ -33,6 +33,7 @@ export class M2MockOpenAiServer {
   baseUrl = '';
   expectedKey = 'mock-key-000000000000000000';
   requests = 0;
+  omitUsage = false;
   readonly hosts: string[] = [];
 
   async start(): Promise<void> {
@@ -72,14 +73,55 @@ export class M2MockOpenAiServer {
         return;
       }
     }
-    const usage = { input_tokens: 40, output_tokens: 10 };
+    const usage = this.omitUsage ? undefined : { input_tokens: 40, output_tokens: 10 };
     res.writeHead(200, { 'content-type': 'text/event-stream', 'x-request-id': 'req_m2_mock' });
     if (!hasToolResult) {
-      const item = { type: 'function_call', id: 'fc_1', call_id: `call_${this.requests}`, name: 'read_own_status', arguments: '{}' };
-      res.end(`data: ${JSON.stringify({ type: 'response.output_item.done', item })}\n\ndata: ${JSON.stringify({ type: 'response.completed', response: { output: [item], usage } })}\n\n`);
+      const tool = mockToolForRequest(raw);
+      const item = { type: 'function_call', id: 'fc_1', call_id: `call_${this.requests}`, name: tool.name, arguments: tool.arguments };
+      res.end(`data: ${JSON.stringify({ type: 'response.output_item.done', item })}\n\ndata: ${JSON.stringify({ type: 'response.completed', response: { output: [item], ...(usage ? { usage } : {}) } })}\n\n`);
       return;
     }
-    const text = '현황을 확인했습니다';
-    res.end(`data: ${JSON.stringify({ type: 'response.output_text.delta', delta: text })}\n\ndata: ${JSON.stringify({ type: 'response.completed', response: { output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }], usage } })}\n\n`);
+    const text = mockFinalText(raw);
+    res.end(`data: ${JSON.stringify({ type: 'response.output_text.delta', delta: text })}\n\ndata: ${JSON.stringify({ type: 'response.completed', response: { output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }], ...(usage ? { usage } : {}) } })}\n\n`);
   }
+}
+
+export function mockUserText(raw: string): string {
+  try {
+    const body = JSON.parse(raw) as { input?: Array<{ role?: string; content?: unknown }> };
+    const parts: string[] = [];
+    for (const item of body.input ?? []) {
+      if (item?.role !== 'user') continue;
+      if (typeof item.content === 'string') parts.push(item.content);
+      else if (Array.isArray(item.content)) {
+        for (const block of item.content) {
+          if (typeof block === 'object' && block && 'text' in block && typeof (block as { text?: unknown }).text === 'string') {
+            parts.push((block as { text: string }).text);
+          }
+        }
+      }
+    }
+    return parts.join('\n');
+  } catch {
+    return raw;
+  }
+}
+
+export function mockAskedRequest(raw: string): string {
+  const text = mockUserText(raw);
+  const mark = '사용자 요청:';
+  const at = text.lastIndexOf(mark);
+  return (at >= 0 ? text.slice(at + mark.length) : text).trim();
+}
+
+export function mockToolForRequest(raw: string): { name: string; arguments: string } {
+  const asked = mockAskedRequest(raw);
+  if (/찾아|검색|인정\s*과정/.test(asked)) {
+    return { name: 'search_recognized_courses', arguments: JSON.stringify({ query: '개인정보 보호' }) };
+  }
+  return { name: 'read_own_status', arguments: '{}' };
+}
+
+export function mockFinalText(raw: string): string {
+  return /찾아|검색|인정\s*과정/.test(mockAskedRequest(raw)) ? '인정 과정을 확인했습니다' : '현황을 확인했습니다';
 }
