@@ -6,12 +6,16 @@ import { M2AppBrowserRuntime } from './browser/appRuntime';
 import { createM2Budget, M2_BUDGET_FILE } from './budget';
 import {
   assertCurrentLiveScenario,
+  assertL1LivePassedForL2,
   assertLiveAllowed,
   assertM2PaidPath,
   assertPlanBudget,
   assertSingleScenario,
+  liveNoNewUnsettled,
   livePassAllowed,
   liveRerunApproved,
+  M2_L1_LIVE_PASS_ENV,
+  M2_L1_LIVE_PASS_VALUE,
   M2_SCENARIO_PLAN,
   scenarioLimits,
   type M2FirstLiveScenarioId,
@@ -83,6 +87,16 @@ function budgetDeltaOf(before: BudgetSnap, after: BudgetSnap, matchesReport: boo
 interface ModeLedger {
   running: string | null;
   done: string[];
+  lastVerdict?: Record<string, string>;
+}
+
+function readJsonIfExists(path: string): { scenario?: string; mode?: string; verdict?: string } | null {
+  if (!existsSync(path)) return null;
+  try {
+    return JSON.parse(readFileSync(path, 'utf8')) as { scenario?: string; mode?: string; verdict?: string };
+  } catch {
+    return null;
+  }
 }
 
 function readBudget(path: string): BudgetSnap {
@@ -126,7 +140,8 @@ function ledgerPath(opts: M2LiveRunOptions, mode: 'mock' | 'live'): string {
 function readLedger(opts: M2LiveRunOptions, mode: 'mock' | 'live'): ModeLedger {
   const path = ledgerPath(opts, mode);
   if (!existsSync(path)) return { running: null, done: [] };
-  return JSON.parse(readFileSync(path, 'utf8')) as ModeLedger;
+  const parsed = JSON.parse(readFileSync(path, 'utf8')) as ModeLedger;
+  return { running: parsed.running ?? null, done: parsed.done ?? [], lastVerdict: parsed.lastVerdict };
 }
 
 function writeLedger(opts: M2LiveRunOptions, mode: 'mock' | 'live', ledger: ModeLedger): void {
@@ -187,7 +202,10 @@ function judge(id: M2FirstLiveScenarioId, answer: { status: string; evidence: { 
     return ok ? { verdict: 'PASS', summary: '본인 필수교육 현황과 미확인 진도를 다시 읽었습니다' } : { verdict: 'FAIL', summary: '본인 현황 근거가 없습니다' };
   }
   if (id === 'L2') {
-    const ok = evidence.lookupIds.length > 0 && evidence.source === 'mock' && evidence.courses.some((c) => c.externalCourseId === 'P-201' && c.linkedCourseId === 'course-portal-a-p201-2026');
+    const ok = answer.toolsUsed.includes('search_recognized_courses')
+      && evidence.lookupIds.length > 0
+      && evidence.source === 'mock'
+      && evidence.courses.some((c) => c.externalCourseId === 'P-201' && c.linkedCourseId === 'course-portal-a-p201-2026');
     return ok ? { verdict: 'PASS', summary: '검색 근거와 P-201 연결을 확인했습니다' } : { verdict: 'FAIL', summary: '검색 연결 근거가 없습니다' };
   }
   if (id === 'L3') {
@@ -218,8 +236,26 @@ export async function runM2LiveScenario(opts: M2LiveRunOptions): Promise<M2LiveR
   try {
     scenario = assertSingleScenario(opts.scenario);
     if (opts.live) scenario = assertCurrentLiveScenario(scenario);
-    assertLiveAllowed({ live: opts.live, platform, env, scenario });
-    if (opts.live) assertM2PaidPath({ env: { ...env, AI_LAB_M2_LIVE_SCENARIO: scenario }, platform });
+    if (opts.live && platform !== 'darwin') {
+      throw new Error('LIVE 통합 시험은 MacBook 에서만 실행합니다. 이 환경에서는 모의 실행만 허용됩니다.');
+    }
+    const previewLedger = readLedger(opts, mode);
+    if (opts.live && scenario === 'L2') {
+      assertL1LivePassedForL2({
+        live: true,
+        scenario,
+        ledger: previewLedger,
+        reports: [
+          readJsonIfExists(join(opts.outDir, 'L1-live.json')),
+          readJsonIfExists(join(opts.workDir, 'reports', 'm2-live', 'L1-live.json')),
+        ],
+      });
+    }
+    const liveGateEnv = opts.live && scenario === 'L2'
+      ? { ...env, [M2_L1_LIVE_PASS_ENV]: M2_L1_LIVE_PASS_VALUE }
+      : env;
+    assertLiveAllowed({ live: opts.live, platform, env: liveGateEnv, scenario });
+    if (opts.live) assertM2PaidPath({ env: { ...liveGateEnv, AI_LAB_M2_LIVE_SCENARIO: scenario }, platform });
   } catch (e) {
     return finishBlocked(opts, mode, e instanceof Error ? e.message : String(e));
   }
@@ -258,7 +294,11 @@ export async function runM2LiveScenario(opts: M2LiveRunOptions): Promise<M2LiveR
   const limits = scenarioLimits(scenario);
   const runtime = new M2Runtime(opts.workDir, budgetFile, limits.maxModelCalls);
   const browser = new M2AppBrowserRuntime(runtime.service, opts.workDir, { headless: true, allowMockPasswordEntry: true });
-  const liveEnv = { ...env, AI_LAB_M2_LIVE_SCENARIO: scenario };
+  const liveEnv = {
+    ...env,
+    AI_LAB_M2_LIVE_SCENARIO: scenario,
+    ...(scenario === 'L2' ? { [M2_L1_LIVE_PASS_ENV]: M2_L1_LIVE_PASS_VALUE } : {}),
+  };
   const liveBinding = opts.live
     ? createM2LiveBinding({
       budget: runtime.apiBudget,
@@ -303,10 +343,14 @@ export async function runM2LiveScenario(opts: M2LiveRunOptions): Promise<M2LiveR
       judged.verdict = 'FAIL';
       judged.summary = paid < 1 ? 'LIVE PASS 는 유료 호출이 1회 이상이어야 합니다' : 'LIVE 호출이 시나리오 상한을 넘었습니다';
     }
+    if (opts.live && scenario === 'L2' && judged.verdict === 'PASS' && !liveNoNewUnsettled(delta)) {
+      judged.verdict = 'FAIL';
+      judged.summary = '신규 미정산 예약이 발생했습니다';
+    }
     report = {
       scenario,
       mode,
-      verdict: delta.matchesReport && m1BudgetUnchanged && (opts.live ? m2BudgetAccumulated && livePaidOk : mockBudgetOk) && gateClosedAfter ? judged.verdict : 'FAIL',
+      verdict: delta.matchesReport && m1BudgetUnchanged && (opts.live ? m2BudgetAccumulated && livePaidOk : mockBudgetOk) && gateClosedAfter && !(opts.live && scenario === 'L2' && !liveNoNewUnsettled(delta)) ? judged.verdict : 'FAIL',
       requests: opts.live ? requestDelta : 0,
       inputTokens: after.inputTokens - before.inputTokens,
       outputTokens: after.outputTokens - before.outputTokens,
@@ -327,6 +371,10 @@ export async function runM2LiveScenario(opts: M2LiveRunOptions): Promise<M2LiveR
     if (!m1BudgetUnchanged) report.evidenceSummary = 'M1 예산 파일이 바뀌었습니다';
     if (opts.live && !m2BudgetAccumulated) report.evidenceSummary = 'M2 예산이 누적되지 않았거나 초기화되었습니다';
     if (!opts.live && !mockBudgetOk) report.evidenceSummary = 'MOCK 실행이 실제 M2 누적 예산을 바꿨습니다';
+    if (opts.live && scenario === 'L2' && !liveNoNewUnsettled(delta)) {
+      report.verdict = 'FAIL';
+      report.evidenceSummary = '신규 미정산 예약이 발생했습니다';
+    }
     const finalBudget = readBudget(budgetFile);
     if (!budgetMatches(finalBudget, report, opts.live)) {
       report.verdict = 'FAIL';
@@ -335,7 +383,11 @@ export async function runM2LiveScenario(opts: M2LiveRunOptions): Promise<M2LiveR
     }
     writeM2LiveReport(opts.outDir, report);
     const attempted = opts.live || report.verdict === 'PASS';
-    writeLedger(opts, mode, { running: null, done: attempted ? [...new Set([...ledger.done, scenario])] : ledger.done });
+    writeLedger(opts, mode, {
+      running: null,
+      done: attempted ? [...new Set([...ledger.done, scenario])] : ledger.done,
+      lastVerdict: attempted ? { ...(ledger.lastVerdict ?? {}), [scenario]: report.verdict } : ledger.lastVerdict,
+    });
     return report;
   } catch (e) {
     const after = readBudget(budgetFile);
@@ -360,7 +412,11 @@ export async function runM2LiveScenario(opts: M2LiveRunOptions): Promise<M2LiveR
       report.budgetDelta.matchesReport = false;
     }
     writeM2LiveReport(opts.outDir, report);
-    writeLedger(opts, mode, { running: null, done: opts.live ? [...new Set([...ledger.done, scenario])] : ledger.done });
+    writeLedger(opts, mode, {
+      running: null,
+      done: opts.live ? [...new Set([...ledger.done, scenario])] : ledger.done,
+      lastVerdict: opts.live ? { ...(ledger.lastVerdict ?? {}), [scenario]: 'FAIL' } : ledger.lastVerdict,
+    });
     throw e;
   } finally {
     agent.clear(11);

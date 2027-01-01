@@ -80,12 +80,23 @@ describe('M2 유료 경로 직접 진입 제한', () => {
     await attempt({ env: OPEN_ENV, platform: 'linux' });
   });
 
-  it('L2 LIVE 는 유료 경로에서 거부한다', async () => {
+  it('L2 LIVE 는 L1 PASS 없이 유료 경로에서 거부한다', async () => {
     await attempt({
       env: {
         ...OPEN_ENV,
         AI_LAB_ALLOW_M2_SCENARIO: 'USER_APPROVED_COST:L2',
         AI_LAB_M2_LIVE_SCENARIO: 'L2',
+      },
+    });
+  });
+
+  it('L3 LIVE 는 유료 경로에서 거부한다', async () => {
+    await attempt({
+      env: {
+        ...OPEN_ENV,
+        AI_LAB_ALLOW_M2_SCENARIO: 'USER_APPROVED_COST:L3',
+        AI_LAB_M2_LIVE_SCENARIO: 'L3',
+        AI_LAB_M2_L1_LIVE_PASS: 'USER_CONFIRMED_L1_PASS',
       },
     });
   });

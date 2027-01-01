@@ -1,10 +1,11 @@
 # M2 LIVE 승인 후 절차
 
 - 작성: 2026-12-31 (KST)
-- 이 절차는 **별도 승인 후에만** 사용자 MacBook에서 실행한다. 이번 준비 작업은 LIVE 명령을 열지 않았다.
+- 이 절차는 **별도 승인 후에만** 사용자 MacBook에서 실행한다. 이번 준비 작업은 LIVE L2 명령을 실행하지 않았다.
 - 이번 준비 실행의 유료 API 호출은 0회다.
-- 다음 실측 대상은 모의 기관 LIVE L1만이다. 최대 4회, 예상 최대 비용 $0.0048.
-- L2~L4 LIVE와 L5 이후는 이번 준비에서 열지 않는다.
+- MacBook LIVE L1 2차는 사용자 보고 PASS다. 1차 FAIL 이력은 유지한다.
+- 다음 실측 대상은 모의 기관 LIVE L2만이다. 최대 5회, 추가 예상 최대 비용 $0.0060.
+- L3~L4 LIVE와 L5 이후는 이번 준비에서 열지 않는다.
 - 계획: [25-M2-LIVE-검증계획.md](./25-M2-LIVE-검증계획.md)
 - 매트릭스: [27-M2-LIVE-검증매트릭스.md](./27-M2-LIVE-검증매트릭스.md)
 - MacBook MOCK L1~L4는 사용자가 기준 커밋 `fa6840221c3ab70b8dc294ce04982da300a15a92`에서 PASS를 보고했다. 이미 통과한 MOCK은 다시 실행하지 않는다.
@@ -13,20 +14,22 @@
 
 아래 중 하나라도 해당하면 시작하지 않는다.
 
-- 사용자가 요청 수와 예상 비용을 보고 LIVE L1을 승인하지 않았다.
-- `AI_LAB_ALLOW_API` 또는 `AI_LAB_ALLOW_M2_LIVE` 또는 `AI_LAB_ALLOW_M2_SCENARIO=USER_APPROVED_COST:L1` 이 없다.
-- 대상이 실제 연수기관이다. `edu.cbe.go.kr`, `learning.neti.go.kr`는 열지 않는다.
-- 시나리오가 L1이 아니다. L2~L4 LIVE와 L5 이후는 명령과 코드가 거부한다.
-- M2 예산 잔여가 계획한 L1에 부족하다.
+- 사용자가 요청 수와 예상 비용을 보고 LIVE L2를 승인하지 않았다.
+- `AI_LAB_ALLOW_API` 또는 `AI_LAB_ALLOW_M2_LIVE` 또는 `AI_LAB_ALLOW_M2_SCENARIO=USER_APPROVED_COST:L2` 이 없다.
+- LIVE L1이 PASS가 아니다. 완료 이력만 있고 FAIL이면 L2를 열지 않는다.
+- 대상이 실제 연수기관이다. `edu.cbe.go.kr`, `learning.neti.go.kr`는 열지 않는다. 모의 기관은 `127.0.0.1` / `inst-danjae-mock`만 쓴다.
+- 시나리오가 L2가 아니다. L3~L4 LIVE와 L5 이후는 명령과 코드가 거부한다.
+- M2 예산 잔여가 계획한 L2에 부족하다.
 - 가격표 확인일이 30일을 넘겼고 가격을 다시 확인하지 않았다.
 - 실행 환경이 MacBook(`darwin`)이 아니다.
-- LIVE L1이 이미 PASS 또는 FAIL로 기록되어 있고, 재실행 승인이 없다.
+- LIVE L2가 이미 PASS 또는 FAIL로 기록되어 있고, 재실행 승인이 없다.
 
 M1 게이트만 열려 있어도 M2 LIVE를 시작하지 않는다. M1 잔여 예산으로 M2를 실행하지 않는다.
 
 코드가 강제하는 상한:
 
-- LIVE L1 최대 모델 호출 4회. 상한에 닿으면 추가 모델 호출을 거부한다.
+- LIVE L2 최대 모델 호출 5회. 상한에 닿으면 추가 모델 호출을 거부한다.
+- LIVE L2 PASS는 신규 미정산 예약이 없어야 한다. 기존 미정산 예약 1건은 유지한다.
 - 세션 누적 120회 또는 $0.20. 예산 파일이 전송 전에 막는다.
 - 새 시나리오 시작 전 계획 한도 116회 또는 $0.1392.
 - LIVE PASS는 유료 호출 1회 이상, 그리고 시나리오 상한 이하여야 한다.
@@ -36,8 +39,8 @@ M1 게이트만 열려 있어도 M2 LIVE를 시작하지 않는다. M1 잔여 �
 저장소와 승인된 커밋을 받은 뒤 MacBook에서 실행한다. 키는 앱의 기존 저장소를 쓰고, 명령줄에 키를 넣지 않는다.
 
 ```bash
-git fetch origin cursor/m2-live-prep-c836
-git checkout cursor/m2-live-prep-c836
+git fetch origin cursor/m2-live-l2-prep-c836
+git checkout cursor/m2-live-l2-prep-c836
 npm ci
 npx playwright-core install chromium
 npm run build
@@ -50,20 +53,20 @@ npm run build
 필요할 때만 게이트 없이 모의 실행한다. 이 명령은 유료 호출을 하지 않는다. 사용자가 이미 보고한 MacBook MOCK L1~L4 PASS를 다시 요구하지 않는다.
 
 ```bash
-npm run m2:live-integration -- --scenario=L1
+npm run m2:live-integration -- --scenario=L2
 ```
 
 보고서는 `reports/m2-live/` 에 JSON과 Markdown으로 남는다. MOCK 기록은 출력 디렉터리의 `ledger-mock.json`에만 남는다. MOCK L1을 통과해도 이후 LIVE L1을 막지 않는다.
 
-## 4. 승인 후 LIVE L1 명령
+## 4. 승인 후 LIVE L2 명령
 
-사용자가 LIVE L1을 따로 승인한 뒤에만 연다. 한 번에 하나만 실행한다. 이번 준비 작업에서는 이 명령을 실행하지 않았다.
+사용자가 LIVE L2를 따로 승인한 뒤에만 연다. 한 번에 하나만 실행한다. 이번 준비 작업에서는 이 명령을 실행하지 않았다. **별도 승인 전에는 실행하지 않는다.**
 
 ```bash
 AI_LAB_ALLOW_API=USER_APPROVED_COST:openai \
 AI_LAB_ALLOW_M2_LIVE=USER_APPROVED_COST \
-AI_LAB_ALLOW_M2_SCENARIO=USER_APPROVED_COST:L1 \
-npm run m2:live-integration:live -- --scenario=L1
+AI_LAB_ALLOW_M2_SCENARIO=USER_APPROVED_COST:L2 \
+npm run m2:live-integration:live -- --scenario=L2
 ```
 
 교육 데이터는 임시 userData에 두고, 기존 OpenAI 키 저장소만 읽는다. 모의 기관은 `127.0.0.1`만 쓴다. 누적 M2 예산 파일은 초기화하지 않는다. LIVE 기록은 사용자 데이터의 `lab/m2-live-run-ledger.json`에 남는다. `--out`을 바꿔도 같은 LIVE 시나리오를 다시 실행할 수 없다. PASS 또는 FAIL 이후 같은 시나리오를 다시 실행하려면 별도 재실행 승인이 필요하다.
@@ -71,7 +74,7 @@ npm run m2:live-integration:live -- --scenario=L1
 재실행 승인 값:
 
 ```bash
-AI_LAB_ALLOW_M2_LIVE_RERUN=USER_APPROVED_RERUN:L1
+AI_LAB_ALLOW_M2_LIVE_RERUN=USER_APPROVED_RERUN:L2
 ```
 
 기본값은 닫힘이다. 이번 작업, CI, 일반 앱은 이 값을 설정하지 않는다.
@@ -89,4 +92,8 @@ AI_LAB_ALLOW_M2_LIVE_RERUN=USER_APPROVED_RERUN:L1
 
 ## 6. 이번 준비가 확인한 닫힘
 
-준비 브랜치의 자동 시험은 기본 환경에서 게이트가 닫혀 있고, 닫힌 게이트에서 키를 읽지 않으며, 모의 실행의 유료 요청이 0인 것을 확인한다. CI 워크플로는 `AI_LAB_ALLOW_M2_LIVE`와 `AI_LAB_ALLOW_M2_LIVE_RERUN`을 설정하지 않는다. LIVE L1~L4는 NOT TESTED다. 실제 기관 접속과 실제 수강 신청은 BLOCKED다.
+준비 브랜치의 자동 시험은 기본 환경에서 게이트가 닫혀 있고, 닫힌 게이트에서 키를 읽지 않으며, 모의 실행의 유료 요청이 0인 것을 확인한다. CI 워크플로는 `AI_LAB_ALLOW_M2_LIVE`와 `AI_LAB_ALLOW_M2_LIVE_RERUN`을 설정하지 않는다. MacBook LIVE L1 2차는 사용자 보고 PASS다. LIVE L2는 NOT TESTED다. 실제 기관 접속과 실제 수강 신청은 BLOCKED다.
+
+## 7. 읽기 전용 보존 확인
+
+LIVE L2 승인 전에 [24](./24-M2-LIVE-실측준비.md)의 읽기 전용 명령으로 최초 실패 보고서, 시도별 보고서, M1·M2 예산, ledger를 확인한다. 그 명령은 쓰기·삭제·정산·재실행을 하지 않는다.

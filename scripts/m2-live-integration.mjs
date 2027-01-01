@@ -20,12 +20,16 @@ import {
   M2_SESSION_MAX_COST_USD,
   M2_SESSION_MAX_REQUESTS,
   assertCurrentLiveScenario,
+  assertL1LivePassedForL2,
   assertLiveAllowed,
   assertSingleScenario,
   assertTestMockOpenAi,
   ledgerName,
+  liveNoNewUnsettled,
   livePassAllowed,
   liveRerunApproved,
+  M2_L1_LIVE_PASS_ENV,
+  M2_L1_LIVE_PASS_VALUE,
   parseArgs,
   probePaidPathClosed,
 } from './m2-live-plan.mjs';
@@ -132,7 +136,17 @@ function ledgerFile(outDir) {
 function readLedger(outDir) {
   const path = ledgerFile(outDir);
   if (!existsSync(path)) return { running: null, done: [] };
-  return JSON.parse(readFileSync(path, 'utf8'));
+  const parsed = JSON.parse(readFileSync(path, 'utf8'));
+  return { running: parsed.running ?? null, done: parsed.done ?? [], lastVerdict: parsed.lastVerdict };
+}
+
+function readJsonIfExists(path) {
+  if (!existsSync(path)) return null;
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'));
+  } catch {
+    return null;
+  }
 }
 
 function writeLedger(outDir, ledger) {
@@ -278,7 +292,10 @@ function judge(id, answer) {
     return ok ? { verdict: 'PASS', summary: '본인 필수교육 현황과 미확인 진도를 다시 읽었습니다' } : { verdict: 'FAIL', summary: '본인 현황 근거가 없습니다' };
   }
   if (id === 'L2') {
-    const ok = (evidence.lookupIds ?? []).length > 0 && evidence.source === 'mock' && evidence.courses?.some((c) => c.externalCourseId === 'P-201' && c.linkedCourseId === 'course-portal-a-p201-2026');
+    const ok = (answer.toolsUsed ?? []).includes('search_recognized_courses')
+      && (evidence.lookupIds ?? []).length > 0
+      && evidence.source === 'mock'
+      && evidence.courses?.some((c) => c.externalCourseId === 'P-201' && c.linkedCourseId === 'course-portal-a-p201-2026');
     return ok ? { verdict: 'PASS', summary: '검색 근거와 P-201 연결을 확인했습니다' } : { verdict: 'FAIL', summary: '검색 연결 근거가 없습니다' };
   }
   if (id === 'L3') {
@@ -331,6 +348,22 @@ async function main() {
     if (args.live) scenario = assertCurrentLiveScenario(scenario);
     testMockOpenAi = assertTestMockOpenAi(args.testMockOpenAi);
     if (testMockOpenAi && !args.live) throw new Error('시험용 모의 OpenAI 는 --live 시험 경로에서만 씁니다.');
+    if (args.live && !testMockOpenAi && process.platform !== 'darwin') {
+      throw new Error('LIVE 통합 시험은 MacBook 에서만 실행합니다. 이 환경에서는 모의 실행만 허용됩니다.');
+    }
+    if (args.live && scenario === 'L2') {
+      const previewOut = args.outDir || join(ROOT, 'reports', 'm2-live');
+      assertL1LivePassedForL2({
+        live: true,
+        scenario,
+        ledger: existsSync(liveLedgerFile()) ? JSON.parse(readFileSync(liveLedgerFile(), 'utf8')) : { done: [] },
+        reports: [
+          readJsonIfExists(join(previewOut, 'L1-live.json')),
+          readJsonIfExists(join(ROOT, 'reports', 'm2-live', 'L1-live.json')),
+        ],
+      });
+      process.env[M2_L1_LIVE_PASS_ENV] = M2_L1_LIVE_PASS_VALUE;
+    }
     if (!testMockOpenAi) assertLiveAllowed({ live: args.live, platform: process.platform, env: process.env, scenario });
     else {
       assertLiveAllowed({
@@ -395,6 +428,7 @@ async function main() {
     extraEnv.AI_LAB_ALLOW_API = process.env.AI_LAB_ALLOW_API;
     extraEnv.AI_LAB_ALLOW_M2_LIVE = process.env.AI_LAB_ALLOW_M2_LIVE;
     extraEnv.AI_LAB_ALLOW_M2_SCENARIO = process.env.AI_LAB_ALLOW_M2_SCENARIO;
+    if (scenario === 'L2') extraEnv[M2_L1_LIVE_PASS_ENV] = M2_L1_LIVE_PASS_VALUE;
     if (testMockOpenAi) {
       extraEnv.AI_LAB_M2_TEST_HARNESS = '1';
       extraEnv.AI_LAB_M2_TEST_OPENAI_BASE = testMockOpenAi;
@@ -465,6 +499,10 @@ async function main() {
     if (mode === 'live' && report.verdict === 'PASS' && !livePassAllowed({ paidCalls: paid, modelCalls: answer.modelCalls, scenario })) {
       report.verdict = 'FAIL';
       report.evidenceSummary = paid < 1 ? 'LIVE PASS 는 유료 호출이 1회 이상이어야 합니다' : 'LIVE 호출이 시나리오 상한을 넘었습니다';
+    }
+    if (mode === 'live' && scenario === 'L2' && report.verdict === 'PASS' && !liveNoNewUnsettled(report.budgetDelta)) {
+      report.verdict = 'FAIL';
+      report.evidenceSummary = '신규 미정산 예약이 발생했습니다';
     }
     session.close();
   } catch (e) {
@@ -542,9 +580,17 @@ async function main() {
     report.verdict = 'FAIL';
     report.evidenceSummary = report.paidCalls < 1 ? 'LIVE PASS 는 유료 호출이 1회 이상이어야 합니다' : 'LIVE 호출이 시나리오 상한을 넘었습니다';
   }
+  if (mode === 'live' && scenario === 'L2' && report.verdict === 'PASS' && !liveNoNewUnsettled(report.budgetDelta)) {
+    report.verdict = 'FAIL';
+    report.evidenceSummary = '신규 미정산 예약이 발생했습니다';
+  }
 
   const attempted = mode === 'live' || report.verdict === 'PASS';
-  writeLedger(outDir, { running: null, done: attempted ? [...new Set([...ledger.done, scenario])] : ledger.done });
+  writeLedger(outDir, {
+    running: null,
+    done: attempted ? [...new Set([...ledger.done, scenario])] : ledger.done,
+    lastVerdict: attempted ? { ...(ledger.lastVerdict ?? {}), [scenario]: report.verdict } : ledger.lastVerdict,
+  });
   releaseLiveLock(liveLock);
   await finish(outDir, report, undefined, report.verdict === 'PASS' ? 0 : 1);
 }

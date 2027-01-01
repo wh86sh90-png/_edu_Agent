@@ -41,7 +41,7 @@ function assertPaidPathReady(deps: M2LiveClientDeps, modelCalls: number): void {
 
 /**
  * M2 실제 OpenAI 클라이언트. M1 예산 파일을 쓰지 않는다.
- * 게이트·시나리오 승인·MacBook·LIVE L1·시나리오 상한이 없으면 키를 읽기 전에 막는다.
+ * 게이트·시나리오 승인·MacBook·현재 LIVE 대상·시나리오 상한이 없으면 키를 읽기 전에 막는다.
  */
 export function createM2LiveClient(deps: M2LiveClientDeps): ModelClient {
   let modelCalls = 0;

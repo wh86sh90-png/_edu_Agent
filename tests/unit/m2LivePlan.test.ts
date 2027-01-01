@@ -10,6 +10,8 @@ import {
   assertLiveAllowed,
   assertPlanBudget,
   assertSingleScenario,
+  assertL1LivePassedForL2,
+  liveNoNewUnsettled,
   livePassAllowed,
   liveRerunApproved,
   M2_LIVE_RERUN_ENV,
@@ -73,7 +75,8 @@ describe('M2 LIVE 시나리오 계획', () => {
     expect(() => assertPlanBudget({ requests: 116, costUsd: 0 })).toThrow(/116/);
     expect(() => assertPlanBudget({ requests: 0, costUsd: 0.1392 })).toThrow(/0.1392/);
     expect(() => assertPlanBudget({ requests: 120, costUsd: 0 })).toThrow(/120/);
-    expect(() => assertCurrentLiveScenario('L2')).toThrow(/L1/);
+    expect(assertCurrentLiveScenario('L2')).toBe('L2');
+    expect(() => assertCurrentLiveScenario('L3')).toThrow(/L1·L2/);
     expect(() => assertLiveAllowed({
       live: true,
       platform: 'darwin',
@@ -83,7 +86,42 @@ describe('M2 LIVE 시나리오 계획', () => {
         AI_LAB_ALLOW_M2_SCENARIO: 'USER_APPROVED_COST:L2',
       },
       scenario: 'L2',
-    })).toThrow(/L1/);
+    })).toThrow(/L1 PASS/);
+    expect(() => assertLiveAllowed({
+      live: true,
+      platform: 'darwin',
+      env: {
+        AI_LAB_ALLOW_API: 'USER_APPROVED_COST:openai',
+        AI_LAB_ALLOW_M2_LIVE: 'USER_APPROVED_COST',
+        AI_LAB_ALLOW_M2_SCENARIO: 'USER_APPROVED_COST:L2',
+        AI_LAB_M2_L1_LIVE_PASS: 'USER_CONFIRMED_L1_PASS',
+      },
+      scenario: 'L2',
+    })).not.toThrow();
+    expect(() => assertLiveAllowed({
+      live: true,
+      platform: 'darwin',
+      env: {
+        AI_LAB_ALLOW_API: 'USER_APPROVED_COST:openai',
+        AI_LAB_ALLOW_M2_LIVE: 'USER_APPROVED_COST',
+        AI_LAB_ALLOW_M2_SCENARIO: 'USER_APPROVED_COST:L3',
+      },
+      scenario: 'L3',
+    })).toThrow(/L1·L2/);
+    expect(() => assertL1LivePassedForL2({ live: true, scenario: 'L2', ledger: { done: ['L1'], lastVerdict: { L1: 'FAIL' } } })).toThrow(/L1 PASS/);
+    expect(() => assertL1LivePassedForL2({ live: true, scenario: 'L2', ledger: { done: ['L1'] }, reports: [{ scenario: 'L1', mode: 'live', verdict: 'PASS' }] })).not.toThrow();
+    expect(liveNoNewUnsettled({
+      unsettledCountBefore: 1,
+      unsettledCountAfter: 1,
+      unsettledReservedUsdBefore: 0.000624,
+      unsettledReservedUsdAfter: 0.000624,
+    })).toBe(true);
+    expect(liveNoNewUnsettled({
+      unsettledCountBefore: 1,
+      unsettledCountAfter: 2,
+      unsettledReservedUsdBefore: 0.000624,
+      unsettledReservedUsdAfter: 0.001248,
+    })).toBe(false);
   });
 
   it('LIVE PASS 는 유료 호출 1회 이상과 상한 준수를 요구하고 재실행 승인은 기본 닫힘이다', () => {
