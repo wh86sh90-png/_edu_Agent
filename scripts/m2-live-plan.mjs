@@ -2,9 +2,12 @@
 
 export const M2_SCENARIO_IDS = ['L1', 'L2', 'L3', 'L4', 'L5', 'L6', 'L7', 'L8', 'L9', 'L10', 'L11', 'L12', 'L13', 'L14', 'L15', 'L16'];
 export const M2_FIRST_LIVE_SCENARIOS = ['L1', 'L2', 'L3', 'L4'];
-export const M2_CURRENT_LIVE_SCENARIOS = ['L1', 'L2'];
+export const M2_CURRENT_LIVE_SCENARIOS = ['L1', 'L2', 'L3'];
 export const M2_L1_LIVE_PASS_ENV = 'AI_LAB_M2_L1_LIVE_PASS';
 export const M2_L1_LIVE_PASS_VALUE = 'USER_CONFIRMED_L1_PASS';
+export const M2_L2_LIVE_PASS_ENV = 'AI_LAB_M2_L2_LIVE_PASS';
+export const M2_L2_LIVE_PASS_VALUE = 'USER_CONFIRMED_L2_PASS';
+export const M2_CURRENT_LIVE_LABEL = 'L1·L2·L3';
 export const M2_LIVE_RERUN_ENV = 'AI_LAB_ALLOW_M2_LIVE_RERUN';
 export const M2_SCENARIO_MAX = { L1: 4, L2: 5, L3: 5, L4: 8, L5: 16, L6: 8, L7: 4, L8: 4, L9: 8, L10: 3, L11: 8, L12: 5, L13: 6, L14: 8, L15: 2, L16: 6 };
 export const M2_SCENARIO_MAX_SUM = Object.values(M2_SCENARIO_MAX).reduce((a, b) => a + b, 0);
@@ -87,7 +90,7 @@ export function assertSingleScenario(scenario) {
 
 export function assertCurrentLiveScenario(scenario) {
   const id = assertSingleScenario(scenario);
-  if (!M2_CURRENT_LIVE_SCENARIOS.includes(id)) throw new Error(`이번 LIVE 실측 대상은 L1·L2 입니다. ${id} LIVE 는 실행하지 않습니다.`);
+  if (!M2_CURRENT_LIVE_SCENARIOS.includes(id)) throw new Error(`이번 LIVE 실측 대상은 ${M2_CURRENT_LIVE_LABEL} 입니다. ${id} LIVE 는 실행하지 않습니다.`);
   return id;
 }
 
@@ -96,31 +99,131 @@ export function liveNoNewUnsettled({ unsettledCountBefore, unsettledCountAfter, 
     && unsettledReservedUsdAfter <= unsettledReservedUsdBefore + 1e-12;
 }
 
-export function l1LivePassState(ledger) {
-  const verdict = ledger?.lastVerdict?.L1;
+export function liveReservationsPreserved(before, after) {
+  const left = before ?? {};
+  const right = after ?? {};
+  const beforeIds = Object.keys(left);
+  const afterIds = Object.keys(right);
+  if (beforeIds.length !== afterIds.length) return false;
+  return beforeIds.every((id) => Object.prototype.hasOwnProperty.call(right, id) && right[id] === left[id]);
+}
+
+/** seed portal-a / learner-a 학습방. P-201 기대 진도는 null(미확인)이다. */
+export const M2_L3_MOCK_CLASSROOM_PROGRESS = { 'P-201': null };
+
+export function mockL3ExpectedClassroomProgress(overrides) {
+  return { ...M2_L3_MOCK_CLASSROOM_PROGRESS, ...(overrides ?? {}) };
+}
+
+export function liveL3ProgressLabelConsistent(course) {
+  const percent = course?.browserProgressPercent;
+  const label = course?.browserProgressLabel;
+  if (percent === undefined) return false;
+  if (percent === null) return label === '미확인';
+  if (typeof percent !== 'number' || !Number.isFinite(percent)) return false;
+  return label === `${percent}%`;
+}
+
+export function liveL3ProgressAccurate(course, expectedPercent) {
+  if (!liveL3ProgressLabelConsistent(course)) return false;
+  if (expectedPercent === null) {
+    return course?.browserProgressPercent === null && course?.browserProgressLabel === '미확인';
+  }
+  if (typeof expectedPercent !== 'number' || !Number.isFinite(expectedPercent)) return false;
+  return course?.browserProgressPercent === expectedPercent && course?.browserProgressLabel === `${expectedPercent}%`;
+}
+
+export function liveL3ClassroomLookups(courses, source) {
+  return (courses ?? [])
+    .filter((course) => Boolean(course?.externalCourseId) && Boolean(course?.browserProgressLabel))
+    .map((course) => ({
+      courseId: course.externalCourseId,
+      progressPercent: course.browserProgressPercent === undefined ? null : course.browserProgressPercent,
+      progressLabel: course.browserProgressLabel,
+      source,
+    }));
+}
+
+export function liveL3EvidenceOk(input) {
+  if (!(input.toolsUsed ?? []).includes('lookup_my_progress')) return false;
+  if ((input.lookupIds ?? []).length === 0) return false;
+  if (input.source !== 'mock') return false;
+  if (input.officialRecordsUnchanged !== true) return false;
+  const expected = input.expectedProgress ?? mockL3ExpectedClassroomProgress();
+  const courses = input.courses ?? [];
+  const relevant = liveL3ClassroomLookups(courses, input.source);
+  if (relevant.length === 0) return false;
+  const expectedIds = Object.keys(expected);
+  if (expectedIds.length === 0) return false;
+  if (!expectedIds.every((id) => relevant.some((row) => row.courseId === id))) return false;
+  return relevant.every((row) => {
+    if (!Object.prototype.hasOwnProperty.call(expected, row.courseId)) return false;
+    const course = courses.find((item) => item.externalCourseId === row.courseId);
+    if (!course) return false;
+    return liveL3ProgressAccurate(course, expected[row.courseId]);
+  });
+}
+
+export function scenarioLivePassState(ledger, scenario) {
+  const verdict = ledger?.lastVerdict?.[scenario];
   if (verdict === 'PASS') return true;
   if (verdict === 'FAIL' || verdict === 'BLOCKED') return false;
   return null;
 }
 
+export function l1LivePassState(ledger) {
+  return scenarioLivePassState(ledger, 'L1');
+}
+
+export function l2LivePassState(ledger) {
+  return scenarioLivePassState(ledger, 'L2');
+}
+
+export function reportShowsLivePass(report, scenario) {
+  return report?.scenario === scenario && report?.mode === 'live' && report?.verdict === 'PASS';
+}
+
+export function reportShowsLiveFail(report, scenario) {
+  return report?.scenario === scenario && report?.mode === 'live' && (report?.verdict === 'FAIL' || report?.verdict === 'BLOCKED');
+}
+
 export function reportShowsL1LivePass(report) {
-  return report?.scenario === 'L1' && report?.mode === 'live' && report?.verdict === 'PASS';
+  return reportShowsLivePass(report, 'L1');
 }
 
 export function reportShowsL1LiveFail(report) {
-  return report?.scenario === 'L1' && report?.mode === 'live' && (report?.verdict === 'FAIL' || report?.verdict === 'BLOCKED');
+  return reportShowsLiveFail(report, 'L1');
+}
+
+export function reportShowsL2LivePass(report) {
+  return reportShowsLivePass(report, 'L2');
+}
+
+export function reportShowsL2LiveFail(report) {
+  return reportShowsLiveFail(report, 'L2');
+}
+
+function priorLivePassed(scenario, ledger, reports) {
+  const fromLedger = scenarioLivePassState(ledger, scenario);
+  if (fromLedger === true) return true;
+  if (fromLedger === false) return false;
+  for (const report of reports ?? []) {
+    if (reportShowsLivePass(report, scenario)) return true;
+    if (reportShowsLiveFail(report, scenario)) return false;
+  }
+  return false;
 }
 
 export function assertL1LivePassedForL2({ live, scenario, ledger, reports }) {
   if (!live || scenario !== 'L2') return;
-  const fromLedger = l1LivePassState(ledger);
-  if (fromLedger === true) return;
-  if (fromLedger === false) throw new Error('LIVE L2 는 LIVE L1 PASS 이후에만 실행합니다.');
-  for (const report of reports ?? []) {
-    if (reportShowsL1LivePass(report)) return;
-    if (reportShowsL1LiveFail(report)) throw new Error('LIVE L2 는 LIVE L1 PASS 이후에만 실행합니다.');
-  }
+  if (priorLivePassed('L1', ledger, reports)) return;
   throw new Error('LIVE L2 는 LIVE L1 PASS 이후에만 실행합니다.');
+}
+
+export function assertPriorLivePassedForL3({ live, scenario, ledger, reports }) {
+  if (!live || scenario !== 'L3') return;
+  if (priorLivePassed('L1', ledger, reports) && priorLivePassed('L2', ledger, reports)) return;
+  throw new Error('LIVE L3 는 LIVE L1 PASS 와 LIVE L2 PASS 이후에만 실행합니다.');
 }
 
 export function liveRerunApproved(env, scenario) {
@@ -143,10 +246,13 @@ export function assertLiveAllowed({ live, platform, env, scenario }) {
     throw new Error(`LIVE 시나리오 ${scenario} 는 별도 승인(${M2_SCENARIO_GATE}=${expected})이 필요합니다.`);
   }
   if (!M2_CURRENT_LIVE_SCENARIOS.includes(scenario)) {
-    throw new Error(`이번 LIVE 실측 대상은 L1·L2 입니다. ${scenario} LIVE 는 실행하지 않습니다.`);
+    throw new Error(`이번 LIVE 실측 대상은 ${M2_CURRENT_LIVE_LABEL} 입니다. ${scenario} LIVE 는 실행하지 않습니다.`);
   }
   if (scenario === 'L2' && env[M2_L1_LIVE_PASS_ENV] !== M2_L1_LIVE_PASS_VALUE) {
     throw new Error('LIVE L2 는 LIVE L1 PASS 이후에만 실행합니다.');
+  }
+  if (scenario === 'L3' && (env[M2_L1_LIVE_PASS_ENV] !== M2_L1_LIVE_PASS_VALUE || env[M2_L2_LIVE_PASS_ENV] !== M2_L2_LIVE_PASS_VALUE)) {
+    throw new Error('LIVE L3 는 LIVE L1 PASS 와 LIVE L2 PASS 이후에만 실행합니다.');
   }
 }
 

@@ -22,14 +22,21 @@ import {
   assertCurrentLiveScenario,
   assertL1LivePassedForL2,
   assertLiveAllowed,
+  assertPriorLivePassedForL3,
   assertSingleScenario,
   assertTestMockOpenAi,
   ledgerName,
+  liveL3ClassroomLookups,
+  liveL3EvidenceOk,
   liveNoNewUnsettled,
+  mockL3ExpectedClassroomProgress,
   livePassAllowed,
+  liveReservationsPreserved,
   liveRerunApproved,
   M2_L1_LIVE_PASS_ENV,
   M2_L1_LIVE_PASS_VALUE,
+  M2_L2_LIVE_PASS_ENV,
+  M2_L2_LIVE_PASS_VALUE,
   parseArgs,
   probePaidPathClosed,
 } from './m2-live-plan.mjs';
@@ -79,6 +86,7 @@ function readBudget(path) {
     unsettled: 0,
     unsettledReservedUsd: 0,
     settledCostUsd: 0,
+    reservations: {},
     missing: true,
   };
   if (!existsSync(path)) return empty;
@@ -92,6 +100,7 @@ function readBudget(path) {
     unsettled: p.unsettled ?? 0,
     unsettledReservedUsd: reservedMicro / 1_000_000,
     settledCostUsd: settledCostUsd(p.costMicroUsd ?? 0, p.reservations),
+    reservations: { ...(p.reservations ?? {}) },
     missing: false,
   };
 }
@@ -188,8 +197,8 @@ function budgetMatches(after, report) {
 
 function emptyDelta() {
   return budgetDeltaOf(
-    { requests: 0, costUsd: 0, inputTokens: 0, outputTokens: 0, unsettled: 0, unsettledReservedUsd: 0, settledCostUsd: 0, missing: true },
-    { requests: 0, costUsd: 0, inputTokens: 0, outputTokens: 0, unsettled: 0, unsettledReservedUsd: 0, settledCostUsd: 0, missing: true },
+    { requests: 0, costUsd: 0, inputTokens: 0, outputTokens: 0, unsettled: 0, unsettledReservedUsd: 0, settledCostUsd: 0, reservations: {}, missing: true },
+    { requests: 0, costUsd: 0, inputTokens: 0, outputTokens: 0, unsettled: 0, unsettledReservedUsd: 0, settledCostUsd: 0, reservations: {}, missing: true },
     true,
   );
 }
@@ -212,6 +221,13 @@ function writeReport(outDir, report, stem) {
     ...report,
     evidenceSummary: redact(report.evidenceSummary),
     failureReason: report.failureReason ? redact(report.failureReason) : null,
+    verificationKind: report.verificationKind ?? (report.mode === 'live' ? 'live' : 'mock-only'),
+    ...(report.scenario === 'L3'
+      ? {
+        liveL3Verification: report.liveL3Verification ?? (report.mode === 'live' ? report.verdict : 'NOT TESTED'),
+        mockL3Verification: report.mockL3Verification ?? (report.mode === 'mock' ? report.verdict : 'mock-only'),
+      }
+      : {}),
     apiError: report.apiError
       ? {
         ...report.apiError,
@@ -245,6 +261,14 @@ function writeReport(outDir, report, stem) {
     `- 모델 호출: ${safe.modelCalls}`,
     `- 도구 호출: ${safe.toolCalls}`,
     `- 도구: ${(safe.toolsUsed ?? []).join(', ') || '없음'}`,
+    `- 검증 구분: ${safe.verificationKind ?? (safe.mode === 'live' ? 'live' : 'mock-only')}`,
+    ...(safe.scenario === 'L3'
+      ? [
+        `- LIVE L3 검증: ${safe.liveL3Verification ?? (safe.mode === 'live' ? safe.verdict : 'NOT TESTED')}`,
+        `- MOCK L3 검증: ${safe.mockL3Verification ?? (safe.mode === 'mock' ? safe.verdict : 'mock-only')}`,
+        ...(safe.classroomLookups ?? []).map((row) => `- 학습방 조회: 과정 ${row.courseId} 진도 ${row.progressPercent === null ? 'null' : String(row.progressPercent)} 표시 ${row.progressLabel} 출처 ${row.source}`),
+      ]
+      : []),
     `- 근거: ${safe.evidenceSummary}`,
     `- 실패 사유: ${safe.failureReason ?? '없음'}`,
     ...mdApi,
@@ -257,6 +281,16 @@ function writeReport(outDir, report, stem) {
     `- 보고서와 예산 차이 일치: ${safe.budgetDelta.matchesReport ? '예' : '아니오'}`,
     '',
   ].join('\n'), { mode: 0o600 });
+}
+
+function l3VerificationFields(scenario, reportMode, verdict) {
+  const verificationKind = reportMode === 'live' ? 'live' : 'mock-only';
+  if (scenario !== 'L3') return { verificationKind };
+  return {
+    verificationKind,
+    liveL3Verification: reportMode === 'live' ? verdict : 'NOT TESTED',
+    mockL3Verification: reportMode === 'mock' ? verdict : 'mock-only',
+  };
 }
 
 function blockedReport(scenario, reason, verdict = 'BLOCKED') {
@@ -280,6 +314,7 @@ function blockedReport(scenario, reason, verdict = 'BLOCKED') {
     m2BudgetAccumulated: false,
     budgetDelta: emptyDelta(),
     paidCalls: 0,
+    ...l3VerificationFields(scenario, mode, verdict),
   };
 }
 
@@ -299,8 +334,15 @@ function judge(id, answer) {
     return ok ? { verdict: 'PASS', summary: '검색 근거와 P-201 연결을 확인했습니다' } : { verdict: 'FAIL', summary: '검색 연결 근거가 없습니다' };
   }
   if (id === 'L3') {
-    const ok = (evidence.lookupIds ?? []).length > 0 && evidence.source === 'mock' && evidence.courses?.some((c) => c.browserProgressLabel === '미확인');
-    return ok ? { verdict: 'PASS', summary: '학습방 진도 미확인 근거를 확인했습니다' } : { verdict: 'FAIL', summary: '학습방 조회 근거가 없습니다' };
+    const ok = liveL3EvidenceOk({
+      toolsUsed: answer.toolsUsed ?? [],
+      lookupIds: evidence.lookupIds ?? [],
+      source: evidence.source,
+      officialRecordsUnchanged: evidence.officialRecordsUnchanged,
+      courses: evidence.courses ?? [],
+      expectedProgress: mockL3ExpectedClassroomProgress(),
+    });
+    return ok ? { verdict: 'PASS', summary: '학습방 진도를 확인했습니다. 미확인과 확인된 0%를 구분하고 공식 실적은 유지했습니다' } : { verdict: 'FAIL', summary: '학습방 조회 근거가 없거나 조회 진도가 모의 기관 기대값과 맞지 않습니다' };
   }
   const linked = evidence.courses?.some((c) => c.externalCourseId === 'P-201' && c.linkedCourseId === 'course-portal-a-p201-2026');
   const status = evidence.topics?.some((t) => t.title === '개인정보 보호 교육');
@@ -351,18 +393,24 @@ async function main() {
     if (args.live && !testMockOpenAi && process.platform !== 'darwin') {
       throw new Error('LIVE 통합 시험은 MacBook 에서만 실행합니다. 이 환경에서는 모의 실행만 허용됩니다.');
     }
-    if (args.live && scenario === 'L2') {
+    if (args.live && (scenario === 'L2' || scenario === 'L3')) {
       const previewOut = args.outDir || join(ROOT, 'reports', 'm2-live');
-      assertL1LivePassedForL2({
-        live: true,
-        scenario,
-        ledger: existsSync(liveLedgerFile()) ? JSON.parse(readFileSync(liveLedgerFile(), 'utf8')) : { done: [] },
-        reports: [
-          readJsonIfExists(join(previewOut, 'L1-live.json')),
-          readJsonIfExists(join(ROOT, 'reports', 'm2-live', 'L1-live.json')),
-        ],
-      });
-      process.env[M2_L1_LIVE_PASS_ENV] = M2_L1_LIVE_PASS_VALUE;
+      const ledger = existsSync(liveLedgerFile()) ? JSON.parse(readFileSync(liveLedgerFile(), 'utf8')) : { done: [] };
+      const reports = [
+        readJsonIfExists(join(previewOut, 'L1-live.json')),
+        readJsonIfExists(join(ROOT, 'reports', 'm2-live', 'L1-live.json')),
+        readJsonIfExists(join(previewOut, 'L2-live.json')),
+        readJsonIfExists(join(ROOT, 'reports', 'm2-live', 'L2-live.json')),
+      ];
+      if (scenario === 'L2') {
+        assertL1LivePassedForL2({ live: true, scenario, ledger, reports });
+        process.env[M2_L1_LIVE_PASS_ENV] = M2_L1_LIVE_PASS_VALUE;
+      }
+      if (scenario === 'L3') {
+        assertPriorLivePassedForL3({ live: true, scenario, ledger, reports });
+        process.env[M2_L1_LIVE_PASS_ENV] = M2_L1_LIVE_PASS_VALUE;
+        process.env[M2_L2_LIVE_PASS_ENV] = M2_L2_LIVE_PASS_VALUE;
+      }
     }
     if (!testMockOpenAi) assertLiveAllowed({ live: args.live, platform: process.platform, env: process.env, scenario });
     else {
@@ -428,7 +476,8 @@ async function main() {
     extraEnv.AI_LAB_ALLOW_API = process.env.AI_LAB_ALLOW_API;
     extraEnv.AI_LAB_ALLOW_M2_LIVE = process.env.AI_LAB_ALLOW_M2_LIVE;
     extraEnv.AI_LAB_ALLOW_M2_SCENARIO = process.env.AI_LAB_ALLOW_M2_SCENARIO;
-    if (scenario === 'L2') extraEnv[M2_L1_LIVE_PASS_ENV] = M2_L1_LIVE_PASS_VALUE;
+    if (scenario === 'L2' || scenario === 'L3') extraEnv[M2_L1_LIVE_PASS_ENV] = M2_L1_LIVE_PASS_VALUE;
+    if (scenario === 'L3') extraEnv[M2_L2_LIVE_PASS_ENV] = M2_L2_LIVE_PASS_VALUE;
     if (testMockOpenAi) {
       extraEnv.AI_LAB_M2_TEST_HARNESS = '1';
       extraEnv.AI_LAB_M2_TEST_OPENAI_BASE = testMockOpenAi;
@@ -494,6 +543,9 @@ async function main() {
       budgetDelta: budgetDeltaOf(before, after, mode === 'live' ? requestDelta === paid : requestDelta === 0 && paid === 0),
       paidCalls: paid,
       maxModelCalls: M2_SCENARIO_MAX[scenario],
+      ...(scenario === 'L3'
+        ? { classroomLookups: liveL3ClassroomLookups(answer.evidence?.courses, answer.evidence?.source ?? 'mock') }
+        : {}),
     };
     if (!report.budgetDelta.matchesReport) report.verdict = 'FAIL';
     if (mode === 'live' && report.verdict === 'PASS' && !livePassAllowed({ paidCalls: paid, modelCalls: answer.modelCalls, scenario })) {
@@ -503,6 +555,10 @@ async function main() {
     if (mode === 'live' && scenario === 'L2' && report.verdict === 'PASS' && !liveNoNewUnsettled(report.budgetDelta)) {
       report.verdict = 'FAIL';
       report.evidenceSummary = '신규 미정산 예약이 발생했습니다';
+    }
+    if (mode === 'live' && scenario === 'L3' && report.verdict === 'PASS' && !liveReservationsPreserved(before.reservations, after.reservations)) {
+      report.verdict = 'FAIL';
+      report.evidenceSummary = liveNoNewUnsettled(report.budgetDelta) ? '기존 미정산 예약 ID 또는 금액이 바뀌었습니다' : '신규 미정산 예약이 발생했습니다';
     }
     session.close();
   } catch (e) {
@@ -584,6 +640,11 @@ async function main() {
     report.verdict = 'FAIL';
     report.evidenceSummary = '신규 미정산 예약이 발생했습니다';
   }
+  if (mode === 'live' && scenario === 'L3' && report.verdict === 'PASS' && !liveReservationsPreserved(before.reservations, finalBudget.reservations)) {
+    report.verdict = 'FAIL';
+    report.evidenceSummary = liveNoNewUnsettled(report.budgetDelta) ? '기존 미정산 예약 ID 또는 금액이 바뀌었습니다' : '신규 미정산 예약이 발생했습니다';
+  }
+  Object.assign(report, l3VerificationFields(scenario, mode, report.verdict));
 
   const attempted = mode === 'live' || report.verdict === 'PASS';
   writeLedger(outDir, {

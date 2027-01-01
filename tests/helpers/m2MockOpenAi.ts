@@ -119,9 +119,15 @@ export function mockToolForRequest(raw: string): { name: string; arguments: stri
   if (/찾아|검색|인정\s*과정/.test(asked)) {
     return { name: 'search_recognized_courses', arguments: JSON.stringify({ query: '개인정보 보호' }) };
   }
+  if (/진도|학습방|수강\s*현황/.test(asked)) {
+    return { name: 'lookup_my_progress', arguments: '{}' };
+  }
   return { name: 'read_own_status', arguments: '{}' };
 }
 
 export function mockFinalText(raw: string): string {
-  return /찾아|검색|인정\s*과정/.test(mockAskedRequest(raw)) ? '인정 과정을 확인했습니다' : '현황을 확인했습니다';
+  const asked = mockAskedRequest(raw);
+  if (/찾아|검색|인정\s*과정/.test(asked)) return '인정 과정을 확인했습니다';
+  if (/진도|학습방|수강\s*현황/.test(asked)) return '학습방 진도를 확인했습니다';
+  return '현황을 확인했습니다';
 }

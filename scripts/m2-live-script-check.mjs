@@ -36,6 +36,15 @@ for (const scenario of ['L1', 'L2', 'L3', 'L4']) {
   if (report.verdict !== 'PASS' || report.requests !== 0 || report.paidCalls !== 0) {
     throw new Error(`MOCK ${scenario} 판정 또는 유료 요청이 올바르지 않습니다`);
   }
+  if (scenario === 'L3') {
+    const lookup = (report.classroomLookups ?? [])[0];
+    if (report.verificationKind !== 'mock-only' || report.liveL3Verification !== 'NOT TESTED' || report.mockL3Verification !== 'PASS') {
+      throw new Error('MOCK L3 보고서가 LIVE 검증과 구분되지 않았습니다');
+    }
+    if (!lookup || lookup.courseId !== 'P-201' || lookup.progressPercent !== null || lookup.progressLabel !== '미확인' || lookup.source !== 'mock') {
+      throw new Error('MOCK L3 보고서의 과정 ID·진도·표시·출처가 모의 기관 P-201 기대값과 다릅니다');
+    }
+  }
   if (report.electronExited !== true || report.gateClosedAfter !== true) {
     throw new Error(`MOCK ${scenario} 종료 확인이 빠졌습니다`);
   }
@@ -53,8 +62,13 @@ if (!`${liveL2Refuse.stderr}${liveL2Refuse.stdout}`.includes('MacBook')) {
 }
 const liveL3Refuse = await run(['--live', '--scenario=L3', `--out=${mkdtempSync(join(tmpdir(), 'm2-script-l3-linux-'))}`]);
 if (liveL3Refuse.status === 0) throw new Error('리눅스 LIVE L3 가 거부되지 않았습니다');
-if (!`${liveL3Refuse.stderr}${liveL3Refuse.stdout}`.includes('L1·L2') && !`${liveL3Refuse.stderr}${liveL3Refuse.stdout}`.includes('MacBook')) {
+if (!`${liveL3Refuse.stderr}${liveL3Refuse.stdout}`.includes('MacBook')) {
   throw new Error(`리눅스 LIVE L3 거부 사유가 다릅니다: ${liveL3Refuse.stderr}${liveL3Refuse.stdout}`);
+}
+const liveL4Refuse = await run(['--live', '--scenario=L4', `--out=${mkdtempSync(join(tmpdir(), 'm2-script-l4-linux-'))}`]);
+if (liveL4Refuse.status === 0) throw new Error('LIVE L4 가 거부되지 않았습니다');
+if (!`${liveL4Refuse.stderr}${liveL4Refuse.stdout}`.includes('L1·L2·L3')) {
+  throw new Error(`LIVE L4 거부 사유가 다릅니다: ${liveL4Refuse.stderr}${liveL4Refuse.stdout}`);
 }
 
 let requests = 0;
@@ -93,15 +107,18 @@ const server = createServer((req, res) => {
       }
     })();
     const wantsSearch = /찾아|검색|인정\s*과정/.test(userText);
+    const wantsProgress = /진도|학습방|수강\s*현황/.test(userText);
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     if (needTool) {
       const item = wantsSearch
         ? { type: 'function_call', id: 'fc_1', call_id: `call_${requests}`, name: 'search_recognized_courses', arguments: JSON.stringify({ query: '개인정보 보호' }) }
-        : { type: 'function_call', id: 'fc_1', call_id: `call_${requests}`, name: 'read_own_status', arguments: '{}' };
+        : wantsProgress
+          ? { type: 'function_call', id: 'fc_1', call_id: `call_${requests}`, name: 'lookup_my_progress', arguments: '{}' }
+          : { type: 'function_call', id: 'fc_1', call_id: `call_${requests}`, name: 'read_own_status', arguments: '{}' };
       res.end(`data: ${JSON.stringify({ type: 'response.output_item.done', item })}\n\ndata: ${JSON.stringify({ type: 'response.completed', response: { output: [item], usage } })}\n\n`);
       return;
     }
-    const text = wantsSearch ? '인정 과정을 확인했습니다' : '현황을 확인했습니다';
+    const text = wantsSearch ? '인정 과정을 확인했습니다' : wantsProgress ? '학습방 진도를 확인했습니다' : '현황을 확인했습니다';
     res.end(`data: ${JSON.stringify({ type: 'response.output_text.delta', delta: text })}\n\ndata: ${JSON.stringify({ type: 'response.completed', response: { output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }], usage } })}\n\n`);
   });
 });
@@ -187,15 +204,47 @@ if (l2Report.verdict !== 'PASS' || l2Report.requests < 1 || !(l2Report.toolsUsed
   throw new Error('모의 응답 L2 판정 또는 검색 도구가 올바르지 않습니다');
 }
 const paidAfterL2 = requests;
-const l3Live = await run(
-  ['--live', '--scenario=L3', `--out=${mkdtempSync(join(tmpdir(), 'm2-script-l3-live-'))}`, `--test-mock-openai=http://127.0.0.1:${port}/v1`],
-  { ...settleEnv, AI_LAB_ALLOW_M2_SCENARIO: 'USER_APPROVED_COST:L3' },
+const l3NoPassLedger = mkdtempSync(join(tmpdir(), 'm2-script-l3-nopass-ledger-'));
+writeFileSync(join(l3NoPassLedger, 'm2-live-run-ledger.json'), `${JSON.stringify({ running: null, done: ['L1'], lastVerdict: { L1: 'PASS' } }, null, 2)}\n`);
+const l3NoPass = await run(
+  ['--live', '--scenario=L3', `--out=${mkdtempSync(join(tmpdir(), 'm2-script-l3-nopass-'))}`, `--test-mock-openai=http://127.0.0.1:${port}/v1`],
+  { ...settleEnv, AI_LAB_ALLOW_M2_SCENARIO: 'USER_APPROVED_COST:L3', AI_LAB_M2_LIVE_LEDGER_PATH: join(l3NoPassLedger, 'm2-live-run-ledger.json') },
 );
-if (l3Live.status === 0) throw new Error('LIVE L3 가 거부되지 않았습니다');
-if (!`${l3Live.stderr}${l3Live.stdout}`.includes('L1·L2')) {
-  throw new Error(`LIVE L3 거부 사유가 다릅니다: ${l3Live.stderr}${l3Live.stdout}`);
+if (l3NoPass.status === 0) throw new Error('L1+L2 PASS 없는 LIVE L3 가 거부되지 않았습니다');
+if (!`${l3NoPass.stderr}${l3NoPass.stdout}`.includes('L1 PASS') || !`${l3NoPass.stderr}${l3NoPass.stdout}`.includes('L2 PASS')) {
+  throw new Error(`L1+L2 PASS 없는 LIVE L3 거부 사유가 다릅니다: ${l3NoPass.stderr}${l3NoPass.stdout}`);
 }
 if (requests !== paidAfterL2) throw new Error('거부된 LIVE L3 에서 모의 요청이 늘었습니다');
+
+writeFileSync(liveLedgerPath, `${JSON.stringify({ running: null, done: ['L1', 'L2'], lastVerdict: { L1: 'PASS', L2: 'PASS' } }, null, 2)}\n`);
+const l3Out = mkdtempSync(join(tmpdir(), 'm2-script-l3-settle-'));
+const l3Settled = await run(
+  ['--live', '--scenario=L3', `--out=${l3Out}`, `--test-mock-openai=http://127.0.0.1:${port}/v1`],
+  { ...settleEnv, AI_LAB_ALLOW_M2_SCENARIO: 'USER_APPROVED_COST:L3' },
+);
+if (l3Settled.status !== 0) {
+  server.close();
+  console.error(l3Settled.stdout, l3Settled.stderr);
+  throw new Error('모의 응답 L3 정산 스크립트가 실패했습니다');
+}
+const l3Report = JSON.parse(readFileSync(join(l3Out, 'L3-live.json'), 'utf8'));
+if (l3Report.verdict !== 'PASS' || l3Report.requests < 1 || !(l3Report.toolsUsed ?? []).includes('lookup_my_progress')) {
+  throw new Error('모의 응답 L3 판정 또는 학습방 도구가 올바르지 않습니다');
+}
+const l3Lookup = (l3Report.classroomLookups ?? [])[0];
+if (!l3Lookup || l3Lookup.courseId !== 'P-201' || l3Lookup.progressPercent !== null || l3Lookup.progressLabel !== '미확인' || l3Lookup.source !== 'mock') {
+  throw new Error('모의 응답 L3 보고서의 학습방 진도가 모의 기관 P-201 기대값과 다릅니다');
+}
+const paidAfterL3 = requests;
+const l4Live = await run(
+  ['--live', '--scenario=L4', `--out=${mkdtempSync(join(tmpdir(), 'm2-script-l4-live-'))}`, `--test-mock-openai=http://127.0.0.1:${port}/v1`],
+  { ...settleEnv, AI_LAB_ALLOW_M2_SCENARIO: 'USER_APPROVED_COST:L4' },
+);
+if (l4Live.status === 0) throw new Error('LIVE L4 가 거부되지 않았습니다');
+if (!`${l4Live.stderr}${l4Live.stdout}`.includes('L1·L2·L3')) {
+  throw new Error(`LIVE L4 거부 사유가 다릅니다: ${l4Live.stderr}${l4Live.stdout}`);
+}
+if (requests !== paidAfterL3) throw new Error('거부된 LIVE L4 에서 모의 요청이 늘었습니다');
 server.close();
 
 let unsettledRequests = 0;
@@ -236,5 +285,45 @@ if (unsettledRun.status === 0) throw new Error('신규 미정산 예약이 있�
 const unsettledReport = JSON.parse(readFileSync(join(unsettledOut, 'L2-live.json'), 'utf8'));
 if (unsettledReport.verdict === 'PASS' || !`${unsettledReport.evidenceSummary}${unsettledReport.failureReason}`.includes('미정산')) {
   throw new Error(`신규 미정산 예약 L2 판정이 올바르지 않습니다: ${unsettledReport.verdict} ${unsettledReport.evidenceSummary}`);
+}
+
+let l3UnsettledRequests = 0;
+const l3UnsettledServer = createServer((req, res) => {
+  const key = String(req.headers.authorization ?? '').replace(/^Bearer /, '');
+  if (key !== 'mock-key-000000000000000000') {
+    res.writeHead(401);
+    res.end('{}');
+    return;
+  }
+  let raw = '';
+  req.on('data', (chunk) => { raw += chunk; });
+  req.on('end', () => {
+    l3UnsettledRequests += 1;
+    const needTool = !raw.includes('function_call_output');
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    if (needTool) {
+      const item = { type: 'function_call', id: 'fc_1', call_id: `call_${l3UnsettledRequests}`, name: 'lookup_my_progress', arguments: '{}' };
+      res.end(`data: ${JSON.stringify({ type: 'response.output_item.done', item })}\n\ndata: ${JSON.stringify({ type: 'response.completed', response: { output: [item] } })}\n\n`);
+      return;
+    }
+    const text = '학습방 진도를 확인했습니다';
+    res.end(`data: ${JSON.stringify({ type: 'response.output_text.delta', delta: text })}\n\ndata: ${JSON.stringify({ type: 'response.completed', response: { output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }] } })}\n\n`);
+  });
+});
+await new Promise((resolve) => l3UnsettledServer.listen(0, '127.0.0.1', resolve));
+const l3UnsettledPort = l3UnsettledServer.address().port;
+const l3UnsettledLedgerDir = mkdtempSync(join(tmpdir(), 'm2-script-l3-unsettled-ledger-'));
+const l3UnsettledLedgerPath = join(l3UnsettledLedgerDir, 'm2-live-run-ledger.json');
+writeFileSync(l3UnsettledLedgerPath, `${JSON.stringify({ running: null, done: ['L1', 'L2'], lastVerdict: { L1: 'PASS', L2: 'PASS' } }, null, 2)}\n`);
+const l3UnsettledOut = mkdtempSync(join(tmpdir(), 'm2-script-l3-unsettled-'));
+const l3UnsettledRun = await run(
+  ['--live', '--scenario=L3', `--out=${l3UnsettledOut}`, `--test-mock-openai=http://127.0.0.1:${l3UnsettledPort}/v1`],
+  { ...settleEnv, AI_LAB_ALLOW_M2_SCENARIO: 'USER_APPROVED_COST:L3', AI_LAB_M2_LIVE_LEDGER_PATH: l3UnsettledLedgerPath },
+);
+l3UnsettledServer.close();
+if (l3UnsettledRun.status === 0) throw new Error('신규 미정산 예약이 있는 LIVE L3 가 PASS 했습니다');
+const l3UnsettledReport = JSON.parse(readFileSync(join(l3UnsettledOut, 'L3-live.json'), 'utf8'));
+if (l3UnsettledReport.verdict === 'PASS' || !`${l3UnsettledReport.evidenceSummary}${l3UnsettledReport.failureReason}`.includes('미정산')) {
+  throw new Error(`신규 미정산 예약 L3 판정이 올바르지 않습니다: ${l3UnsettledReport.verdict} ${l3UnsettledReport.evidenceSummary}`);
 }
 console.log('M2 LIVE 스크립트 경로 검증 통과');

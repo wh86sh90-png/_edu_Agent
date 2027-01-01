@@ -58,9 +58,9 @@ describe('M2 유료 경로 직접 진입 제한', () => {
         return server.expectedKey;
       },
     });
-    await expect(consume(client)).rejects.toThrow(/잠겨|시나리오|게이트|승인|MacBook|L1~L4|L1|상한|하나만/);
+    await expect(consume(client)).rejects.toThrow(/잠겨|시나리오|게이트|승인|MacBook|L1~L4|L1·L2·L3|L1|상한|하나만/);
     expect(binding.allowed()).toBe(false);
-    expect(() => binding.client()).toThrow(/잠겨|시나리오|게이트|승인|MacBook|L1~L4|L1|상한|하나만/);
+    expect(() => binding.client()).toThrow(/잠겨|시나리오|게이트|승인|MacBook|L1~L4|L1·L2·L3|L1|상한|하나만/);
     expect(keyReads).toBe(0);
     expect(server.requests).toBe(before);
     expect(existsSync(budgetFile)).toBe(false);
@@ -90,13 +90,25 @@ describe('M2 유료 경로 직접 진입 제한', () => {
     });
   });
 
-  it('L3 LIVE 는 유료 경로에서 거부한다', async () => {
+  it('L3 LIVE 는 L1+L2 PASS 없이 유료 경로에서 거부한다', async () => {
     await attempt({
       env: {
         ...OPEN_ENV,
         AI_LAB_ALLOW_M2_SCENARIO: 'USER_APPROVED_COST:L3',
         AI_LAB_M2_LIVE_SCENARIO: 'L3',
         AI_LAB_M2_L1_LIVE_PASS: 'USER_CONFIRMED_L1_PASS',
+      },
+    });
+  });
+
+  it('L4 LIVE 는 유료 경로에서 거부한다', async () => {
+    await attempt({
+      env: {
+        ...OPEN_ENV,
+        AI_LAB_ALLOW_M2_SCENARIO: 'USER_APPROVED_COST:L4',
+        AI_LAB_M2_LIVE_SCENARIO: 'L4',
+        AI_LAB_M2_L1_LIVE_PASS: 'USER_CONFIRMED_L1_PASS',
+        AI_LAB_M2_L2_LIVE_PASS: 'USER_CONFIRMED_L2_PASS',
       },
     });
   });
