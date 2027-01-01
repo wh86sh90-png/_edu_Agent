@@ -18,6 +18,10 @@ function snap(path: string): Buffer | null {
   return existsSync(path) ? readFileSync(path) : null;
 }
 
+function loopbackRequestHost(host: string): boolean {
+  return /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(host);
+}
+
 const LIVE_ENV = {
   AI_LAB_ALLOW_API: 'USER_APPROVED_COST:openai',
   AI_LAB_ALLOW_M2_LIVE: 'USER_APPROVED_COST',
@@ -41,6 +45,7 @@ describe('M2 MOCK 과 LIVE ledger 분리', () => {
     dir = await mkdtemp(join(tmpdir(), 'm2-live-ledger-'));
     realBefore = { m1: snap(realM1), m2: snap(realM2) };
     server.requests = 0;
+    server.hosts.length = 0;
   });
   afterEach(async () => {
     expect(snap(realM1)?.equals(realBefore.m1 ?? Buffer.alloc(0)) ?? realBefore.m1 === null).toBe(true);
@@ -88,7 +93,7 @@ describe('M2 MOCK 과 LIVE ledger 분리', () => {
     expect(live.budgetDelta.matchesReport).toBe(true);
     expect(existsSync(liveLedgerPath)).toBe(true);
     expect(existsSync(join(outDir, 'ledger-live.json'))).toBe(false);
-    expect(server.hosts.every((host) => host.startsWith('127.0.0.1'))).toBe(true);
+    expect(server.hosts.every((host) => loopbackRequestHost(host))).toBe(true);
     const finalBudget = JSON.parse(readFileSync(liveBudget, 'utf8')) as { requests: number; inputTokens: number; outputTokens: number; costMicroUsd: number };
     expect(finalBudget.requests).toBe(live.budgetDelta.requestsAfter);
     expect(finalBudget.inputTokens).toBe(live.budgetDelta.inputTokensAfter);
@@ -272,6 +277,44 @@ describe('M2 MOCK 과 LIVE ledger 분리', () => {
     expect(report.requests).toBe(0);
     expect(report.toolsUsed).toContain('lookup_my_progress');
     expect(report.evidenceSummary).toMatch(/학습방 진도/);
+    expect(report.verificationKind).toBe('mock-only');
+    expect(report.liveL3Verification).toBe('NOT TESTED');
+    expect(report.mockL3Verification).toBe('PASS');
+    expect(report.classroomLookups).toEqual([
+      { courseId: 'P-201', progressPercent: null, progressLabel: '미확인', source: 'mock' },
+    ]);
+    const written = JSON.parse(readFileSync(join(outDir, 'L3-mock.json'), 'utf8')) as {
+      liveL3Verification: string;
+      classroomLookups: Array<{ courseId: string; progressPercent: number | null; progressLabel: string; source: string }>;
+    };
+    expect(written.liveL3Verification).toBe('NOT TESTED');
+    expect(written.classroomLookups?.[0]).toEqual({
+      courseId: 'P-201',
+      progressPercent: null,
+      progressLabel: '미확인',
+      source: 'mock',
+    });
+  });
+
+  it('MOCK L3 확인된 0% 는 미확인과 다른 모의 사례로 판정한다', async () => {
+    const outDir = join(dir, 'out-mock-l3-zero');
+    const report = await runM2LiveScenario({
+      live: false,
+      scenario: 'L3',
+      workDir: dir,
+      outDir,
+      m1BudgetPath: realM1,
+      m2BudgetPath: realM2,
+      mockClassroomProgressForTest: { courseId: 'P-201', progressPercent: 0 },
+    });
+    expect(report.verdict).toBe('PASS');
+    expect(report.paidCalls).toBe(0);
+    expect(report.verificationKind).toBe('mock-only');
+    expect(report.liveL3Verification).toBe('NOT TESTED');
+    expect(report.mockL3Verification).toBe('PASS');
+    expect(report.classroomLookups).toEqual([
+      { courseId: 'P-201', progressPercent: 0, progressLabel: '0%', source: 'mock' },
+    ]);
   });
 
   it('MOCK L2 는 유료 호출 없이 검색 근거와 P-201 연결을 확인한다', async () => {
@@ -343,7 +386,7 @@ describe('M2 MOCK 과 LIVE ledger 분리', () => {
     const afterL2 = JSON.parse(readFileSync(liveBudget, 'utf8')) as { unsettled: number; reservations: Record<string, number> };
     expect(afterL2.unsettled).toBe(1);
     expect(afterL2.reservations.leftover).toBe(624);
-    expect(server.hosts.every((host) => host.startsWith('127.0.0.1'))).toBe(true);
+    expect(server.hosts.every((host) => loopbackRequestHost(host))).toBe(true);
   });
 
   it('LIVE L1·L2 PASS 이후 모의 응답 L3 는 학습방 진도를 확인하고 기존 미정산 예약을 유지한다', async () => {
@@ -382,7 +425,7 @@ describe('M2 MOCK 과 LIVE ledger 분리', () => {
     expect(afterL3.unsettled).toBe(1);
     expect(afterL3.reservations.leftover).toBe(624);
     expect(Object.keys(afterL3.reservations)).toEqual(['leftover']);
-    expect(server.hosts.every((host) => host.startsWith('127.0.0.1'))).toBe(true);
+    expect(server.hosts.every((host) => loopbackRequestHost(host))).toBe(true);
   });
 
   it('LIVE L3 는 신규 미정산 예약이 있으면 PASS 하지 않는다', async () => {

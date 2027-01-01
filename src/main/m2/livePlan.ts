@@ -1,3 +1,4 @@
+import { seedMockInstitution } from '../../mock-institution/data';
 import { M2_BUDGET_LIMITS, M2_LIVE_ENV, M2_LIVE_VALUE, isM2PaidCallAllowed } from './budget';
 import { API_GATE_ENV } from '../live/apiGate';
 
@@ -101,10 +102,31 @@ export function liveReservationsPreserved(
   return beforeIds.every((id) => Object.prototype.hasOwnProperty.call(right, id) && right[id] === left[id]);
 }
 
-export function liveL3ProgressAccurate(course: {
+export interface M2L3CourseLookup {
+  externalCourseId?: string | null;
   browserProgressPercent?: number | null;
   browserProgressLabel?: string | null;
-}): boolean {
+}
+
+export interface M2L3ClassroomLookup {
+  courseId: string;
+  progressPercent: number | null;
+  progressLabel: string;
+  source: string;
+}
+
+/** 모의 기관 포털 A / learner-a 학습방 기대 진도. seed 의 P-201 은 null(미확인)이다. */
+export function mockL3ExpectedClassroomProgress(
+  overrides?: Record<string, number | null>,
+): Record<string, number | null> {
+  const expected: Record<string, number | null> = {};
+  for (const row of seedMockInstitution('portal-a').enrollments) {
+    if (row.userId === 'learner-a') expected[row.courseId] = row.progressPercent;
+  }
+  return { ...expected, ...(overrides ?? {}) };
+}
+
+export function liveL3ProgressLabelConsistent(course: M2L3CourseLookup): boolean {
   const percent = course.browserProgressPercent;
   const label = course.browserProgressLabel;
   if (percent === undefined) return false;
@@ -113,18 +135,52 @@ export function liveL3ProgressAccurate(course: {
   return label === `${percent}%`;
 }
 
+/** 조회 진도가 표시문과 맞고, 모의 기관 기대값과도 같아야 한다. 기대가 null 이면 미확인만 인정한다. */
+export function liveL3ProgressAccurate(course: M2L3CourseLookup, expectedPercent: number | null): boolean {
+  if (!liveL3ProgressLabelConsistent(course)) return false;
+  if (expectedPercent === null) {
+    return course.browserProgressPercent === null && course.browserProgressLabel === '미확인';
+  }
+  if (typeof expectedPercent !== 'number' || !Number.isFinite(expectedPercent)) return false;
+  return course.browserProgressPercent === expectedPercent && course.browserProgressLabel === `${expectedPercent}%`;
+}
+
+/** 학습방 조회 결과만 모은다. 검색 결과의 빈 진도 표시는 제외한다. */
+export function liveL3ClassroomLookups(courses: M2L3CourseLookup[] | undefined, source: string): M2L3ClassroomLookup[] {
+  return (courses ?? [])
+    .filter((course) => Boolean(course.externalCourseId) && Boolean(course.browserProgressLabel))
+    .map((course) => ({
+      courseId: course.externalCourseId as string,
+      progressPercent: course.browserProgressPercent === undefined ? null : course.browserProgressPercent,
+      progressLabel: course.browserProgressLabel as string,
+      source,
+    }));
+}
+
 export function liveL3EvidenceOk(input: {
   toolsUsed: string[];
   lookupIds: string[];
   source: string;
   officialRecordsUnchanged: boolean;
-  courses: Array<{ browserProgressPercent?: number | null; browserProgressLabel?: string | null }>;
+  courses: M2L3CourseLookup[];
+  expectedProgress?: Record<string, number | null>;
 }): boolean {
-  return input.toolsUsed.includes('lookup_my_progress')
-    && input.lookupIds.length > 0
-    && input.source === 'mock'
-    && input.officialRecordsUnchanged
-    && input.courses.some((course) => liveL3ProgressAccurate(course));
+  if (!input.toolsUsed.includes('lookup_my_progress')) return false;
+  if (input.lookupIds.length === 0) return false;
+  if (input.source !== 'mock') return false;
+  if (!input.officialRecordsUnchanged) return false;
+  const expected = input.expectedProgress ?? mockL3ExpectedClassroomProgress();
+  const relevant = liveL3ClassroomLookups(input.courses, input.source);
+  if (relevant.length === 0) return false;
+  const expectedIds = Object.keys(expected);
+  if (expectedIds.length === 0) return false;
+  if (!expectedIds.every((id) => relevant.some((row) => row.courseId === id))) return false;
+  return relevant.every((row) => {
+    if (!Object.prototype.hasOwnProperty.call(expected, row.courseId)) return false;
+    const course = input.courses.find((item) => item.externalCourseId === row.courseId);
+    if (!course) return false;
+    return liveL3ProgressAccurate(course, expected[row.courseId] as number | null);
+  });
 }
 
 export interface M2LiveLedgerView {

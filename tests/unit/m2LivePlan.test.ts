@@ -12,9 +12,11 @@ import {
   assertSingleScenario,
   assertL1LivePassedForL2,
   assertPriorLivePassedForL3,
+  liveL3ClassroomLookups,
   liveL3EvidenceOk,
   liveL3ProgressAccurate,
   liveNoNewUnsettled,
+  mockL3ExpectedClassroomProgress,
   liveReservationsPreserved,
   livePassAllowed,
   liveRerunApproved,
@@ -26,9 +28,13 @@ import {
   M2_WORST_CALL_USD,
 } from '../../src/main/m2/livePlan';
 import { writeM2LiveReport } from '../../src/main/m2/liveReport';
+import { seedMockInstitution } from '../../src/mock-institution/data';
 import {
   assertLiveAllowed as assertCliLiveAllowed,
   assertSingleScenario as assertCliScenario,
+  liveL3EvidenceOk as cliLiveL3EvidenceOk,
+  liveL3ProgressAccurate as cliLiveL3ProgressAccurate,
+  mockL3ExpectedClassroomProgress as cliMockL3ExpectedClassroomProgress,
   M2_SCENARIO_MAX_SUM as CLI_SUM,
   parseArgs,
 } from '../../scripts/m2-live-plan.mjs';
@@ -159,24 +165,64 @@ describe('M2 LIVE 시나리오 계획', () => {
     expect(liveReservationsPreserved({ leftover: 624 }, { leftover: 624 })).toBe(true);
     expect(liveReservationsPreserved({ leftover: 624 }, { leftover: 700 })).toBe(false);
     expect(liveReservationsPreserved({ leftover: 624 }, { leftover: 624, extra: 100 })).toBe(false);
-    expect(liveL3ProgressAccurate({ browserProgressPercent: null, browserProgressLabel: '미확인' })).toBe(true);
-    expect(liveL3ProgressAccurate({ browserProgressPercent: 0, browserProgressLabel: '0%' })).toBe(true);
-    expect(liveL3ProgressAccurate({ browserProgressPercent: 0, browserProgressLabel: '미확인' })).toBe(false);
-    expect(liveL3ProgressAccurate({ browserProgressPercent: null, browserProgressLabel: '0%' })).toBe(false);
+    const seedProgress = seedMockInstitution('portal-a').enrollments.find((row) => row.userId === 'learner-a' && row.courseId === 'P-201')?.progressPercent;
+    expect(seedProgress).toBeNull();
+    expect(mockL3ExpectedClassroomProgress()['P-201']).toBeNull();
+    expect(cliMockL3ExpectedClassroomProgress()['P-201']).toBeNull();
+    expect(liveL3ProgressAccurate({ browserProgressPercent: null, browserProgressLabel: '미확인' }, null)).toBe(true);
+    expect(liveL3ProgressAccurate({ browserProgressPercent: 0, browserProgressLabel: '0%' }, 0)).toBe(true);
+    expect(liveL3ProgressAccurate({ browserProgressPercent: 0, browserProgressLabel: '미확인' }, 0)).toBe(false);
+    expect(liveL3ProgressAccurate({ browserProgressPercent: null, browserProgressLabel: '0%' }, null)).toBe(false);
+    expect(liveL3ProgressAccurate({ browserProgressPercent: 0, browserProgressLabel: '0%' }, null)).toBe(false);
+    expect(cliLiveL3ProgressAccurate({ browserProgressPercent: null, browserProgressLabel: '미확인' }, null)).toBe(true);
+    expect(cliLiveL3ProgressAccurate({ browserProgressPercent: 0, browserProgressLabel: '0%' }, null)).toBe(false);
+  });
+
+  it('L3 는 기대 null 을 미확인으로 읽고, 0% 오판과 여러 결과 중 틀린 진도를 FAIL 로 본다', () => {
+    const expectedNull = mockL3ExpectedClassroomProgress();
+    const unconfirmed = {
+      toolsUsed: ['lookup_my_progress'],
+      lookupIds: ['look-1'],
+      source: 'mock',
+      officialRecordsUnchanged: true,
+      expectedProgress: expectedNull,
+      courses: [{ externalCourseId: 'P-201', browserProgressPercent: null, browserProgressLabel: '미확인' }],
+    };
+    expect(liveL3EvidenceOk(unconfirmed)).toBe(true);
+    expect(cliLiveL3EvidenceOk(unconfirmed)).toBe(true);
+    expect(liveL3EvidenceOk({
+      ...unconfirmed,
+      courses: [{ externalCourseId: 'P-201', browserProgressPercent: 0, browserProgressLabel: '0%' }],
+    })).toBe(false);
     expect(liveL3EvidenceOk({
       toolsUsed: ['lookup_my_progress'],
       lookupIds: ['look-1'],
       source: 'mock',
       officialRecordsUnchanged: true,
-      courses: [{ browserProgressPercent: 0, browserProgressLabel: '0%' }],
+      expectedProgress: mockL3ExpectedClassroomProgress({ 'P-201': 0 }),
+      courses: [{ externalCourseId: 'P-201', browserProgressPercent: 0, browserProgressLabel: '0%' }],
     })).toBe(true);
     expect(liveL3EvidenceOk({
       toolsUsed: ['lookup_my_progress'],
       lookupIds: ['look-1'],
       source: 'mock',
-      officialRecordsUnchanged: false,
-      courses: [{ browserProgressPercent: null, browserProgressLabel: '미확인' }],
+      officialRecordsUnchanged: true,
+      expectedProgress: { 'P-201': null, 'P-202': 55 },
+      courses: [
+        { externalCourseId: 'P-201', browserProgressPercent: null, browserProgressLabel: '미확인' },
+        { externalCourseId: 'P-202', browserProgressPercent: 0, browserProgressLabel: '0%' },
+      ],
     })).toBe(false);
+    expect(liveL3EvidenceOk({
+      toolsUsed: ['lookup_my_progress'],
+      lookupIds: ['look-1'],
+      source: 'mock',
+      officialRecordsUnchanged: false,
+      courses: [{ externalCourseId: 'P-201', browserProgressPercent: null, browserProgressLabel: '미확인' }],
+    })).toBe(false);
+    expect(liveL3ClassroomLookups(unconfirmed.courses, 'mock')).toEqual([
+      { courseId: 'P-201', progressPercent: null, progressLabel: '미확인', source: 'mock' },
+    ]);
   });
 
   it('LIVE PASS 는 유료 호출 1회 이상과 상한 준수를 요구하고 재실행 승인은 기본 닫힘이다', () => {
@@ -237,6 +283,61 @@ describe('M2 LIVE 시나리오 계획', () => {
     expect(json).not.toContain('sk-secretvalue99');
     expect(md).not.toContain('mock-learner-pass');
     expect(json).toContain('[숨김]');
+  });
+
+  it('L3 보고서는 과정 ID·진도·표시·출처를 남기고 MOCK 과 LIVE 검증을 구분한다', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'm2-live-l3-report-'));
+    const { jsonPath, mdPath } = writeM2LiveReport(dir, {
+      scenario: 'L3',
+      mode: 'mock',
+      verdict: 'PASS',
+      requests: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      costUsd: 0,
+      modelCalls: 2,
+      toolCalls: 1,
+      toolsUsed: ['lookup_my_progress'],
+      evidenceSummary: '학습방 진도를 확인했습니다',
+      failureReason: null,
+      apiError: null,
+      electronExited: true,
+      gateClosedAfter: true,
+      m1BudgetUnchanged: true,
+      m2BudgetAccumulated: false,
+      budgetDelta: {
+        requestsBefore: 0, requestsAfter: 0, requestDelta: 0,
+        costBefore: 0, costAfter: 0, costDelta: 0,
+        settledCostBefore: 0, settledCostAfter: 0, settledCostDelta: 0,
+        unsettledCountBefore: 0, unsettledCountAfter: 0,
+        unsettledReservedUsdBefore: 0, unsettledReservedUsdAfter: 0, unsettledReservedDeltaUsd: 0,
+        inputTokensBefore: 0, inputTokensAfter: 0,
+        outputTokensBefore: 0, outputTokensAfter: 0,
+        matchesReport: true,
+      },
+      paidCalls: 0,
+      verificationKind: 'mock-only',
+      liveL3Verification: 'NOT TESTED',
+      mockL3Verification: 'PASS',
+      classroomLookups: [{ courseId: 'P-201', progressPercent: null, progressLabel: '미확인', source: 'mock' }],
+    });
+    const json = JSON.parse(readFileSync(jsonPath, 'utf8')) as {
+      verificationKind: string;
+      liveL3Verification: string;
+      mockL3Verification: string;
+      classroomLookups: Array<{ courseId: string; progressPercent: number | null; progressLabel: string; source: string }>;
+    };
+    const md = readFileSync(mdPath, 'utf8');
+    expect(json.verificationKind).toBe('mock-only');
+    expect(json.liveL3Verification).toBe('NOT TESTED');
+    expect(json.mockL3Verification).toBe('PASS');
+    expect(json.classroomLookups).toEqual([
+      { courseId: 'P-201', progressPercent: null, progressLabel: '미확인', source: 'mock' },
+    ]);
+    expect(md).toContain('검증 구분: mock-only');
+    expect(md).toContain('LIVE L3 검증: NOT TESTED');
+    expect(md).toContain('MOCK L3 검증: PASS');
+    expect(md).toContain('과정 P-201 진도 null 표시 미확인 출처 mock');
   });
 
   it('닫힌 게이트에서는 키를 읽지 않고 실제 예산 파일을 만들지 않는다', async () => {

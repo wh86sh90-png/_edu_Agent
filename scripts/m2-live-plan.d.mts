@@ -20,8 +20,12 @@ export function liveRerunApproved(env: Record<string, string | undefined>, scena
 export function livePassAllowed(input: { paidCalls: number; modelCalls: number; scenario: string }): boolean;
 export function liveNoNewUnsettled(input: { unsettledCountBefore: number; unsettledCountAfter: number; unsettledReservedUsdBefore: number; unsettledReservedUsdAfter: number }): boolean;
 export function liveReservationsPreserved(before: Record<string, number> | null | undefined, after: Record<string, number> | null | undefined): boolean;
-export function liveL3ProgressAccurate(course: { browserProgressPercent?: number | null; browserProgressLabel?: string | null }): boolean;
-export function liveL3EvidenceOk(input: { toolsUsed?: string[]; lookupIds?: string[]; source?: string; officialRecordsUnchanged?: boolean; courses?: Array<{ browserProgressPercent?: number | null; browserProgressLabel?: string | null }> }): boolean;
+export const M2_L3_MOCK_CLASSROOM_PROGRESS: Record<string, number | null>;
+export function mockL3ExpectedClassroomProgress(overrides?: Record<string, number | null>): Record<string, number | null>;
+export function liveL3ProgressLabelConsistent(course: { browserProgressPercent?: number | null; browserProgressLabel?: string | null }): boolean;
+export function liveL3ProgressAccurate(course: { externalCourseId?: string | null; browserProgressPercent?: number | null; browserProgressLabel?: string | null }, expectedPercent: number | null): boolean;
+export function liveL3ClassroomLookups(courses: Array<{ externalCourseId?: string | null; browserProgressPercent?: number | null; browserProgressLabel?: string | null }> | undefined, source: string): Array<{ courseId: string; progressPercent: number | null; progressLabel: string; source: string }>;
+export function liveL3EvidenceOk(input: { toolsUsed?: string[]; lookupIds?: string[]; source?: string; officialRecordsUnchanged?: boolean; courses?: Array<{ externalCourseId?: string | null; browserProgressPercent?: number | null; browserProgressLabel?: string | null }>; expectedProgress?: Record<string, number | null> }): boolean;
 export function assertL1LivePassedForL2(input: { live: boolean; scenario: string; ledger?: { done?: string[]; lastVerdict?: Record<string, string> } | null; reports?: Array<{ scenario?: string; mode?: string; verdict?: string } | null | undefined> }): void;
 export function assertPriorLivePassedForL3(input: { live: boolean; scenario: string; ledger?: { done?: string[]; lastVerdict?: Record<string, string> } | null; reports?: Array<{ scenario?: string; mode?: string; verdict?: string } | null | undefined> }): void;
 export function assertLiveAllowed(input: { live: boolean; platform: string; env: Record<string, string | undefined>; scenario: string }): void;

@@ -38,6 +38,13 @@ export interface BudgetDelta {
   matchesReport: boolean;
 }
 
+export interface M2LiveClassroomLookup {
+  courseId: string;
+  progressPercent: number | null;
+  progressLabel: string;
+  source: string;
+}
+
 export interface M2LiveReport {
   scenario: string;
   mode: 'mock' | 'live';
@@ -58,6 +65,27 @@ export interface M2LiveReport {
   m2BudgetAccumulated: boolean;
   budgetDelta: BudgetDelta;
   paidCalls: number;
+  /** MOCK 실행은 mock-only, LIVE 실행은 live. MOCK 결과를 LIVE 실측으로 쓰지 않는다. */
+  verificationKind?: 'mock-only' | 'live';
+  classroomLookups?: M2LiveClassroomLookup[];
+  /** 실제 LIVE L3 판정. LIVE L3 를 실행하지 않았으면 NOT TESTED */
+  liveL3Verification?: M2LiveVerdict;
+  /** MOCK L3 판정. MOCK 이 아니면 이 보고서만으로 LIVE 를 대신하지 않는다. */
+  mockL3Verification?: M2LiveVerdict | 'mock-only';
+}
+
+export function l3VerificationFields(input: {
+  scenario: string;
+  mode: 'mock' | 'live';
+  verdict: M2LiveVerdict;
+}): Pick<M2LiveReport, 'verificationKind' | 'liveL3Verification' | 'mockL3Verification'> {
+  const verificationKind = input.mode === 'live' ? 'live' : 'mock-only';
+  if (input.scenario !== 'L3') return { verificationKind };
+  return {
+    verificationKind,
+    liveL3Verification: input.mode === 'live' ? input.verdict : 'NOT TESTED',
+    mockL3Verification: input.mode === 'mock' ? input.verdict : 'mock-only',
+  };
 }
 
 const SECRETISH = /(sk-[A-Za-z0-9_-]{8,}|mock-portal-pass-|mock-learner-pass|Bearer\s+\S+)/gi;
@@ -136,6 +164,7 @@ export function blockedM2LiveReport(input: {
     m2BudgetAccumulated: false,
     budgetDelta: emptyBudgetDelta(),
     paidCalls: 0,
+    ...l3VerificationFields({ scenario: input.scenario || 'unknown', mode: input.mode, verdict: input.verdict ?? 'BLOCKED' }),
   };
 }
 
@@ -173,6 +202,13 @@ export function writeM2LiveReport(dir: string, report: M2LiveReport, fileStem?: 
     evidenceSummary: redactReportText(report.evidenceSummary),
     failureReason: report.failureReason ? redactReportText(report.failureReason) : null,
     apiError: redactApiError(report.apiError),
+    verificationKind: report.verificationKind ?? (report.mode === 'live' ? 'live' : 'mock-only'),
+    ...(report.scenario === 'L3'
+      ? {
+        liveL3Verification: report.liveL3Verification ?? (report.mode === 'live' ? report.verdict : 'NOT TESTED'),
+        mockL3Verification: report.mockL3Verification ?? (report.mode === 'mock' ? report.verdict : 'mock-only'),
+      }
+      : {}),
   };
   const stem = fileStem ?? `${safe.scenario}-${safe.mode}`;
   const preservedAttemptStem = preserveLatestAttempt(dir, stem);
@@ -192,6 +228,14 @@ export function writeM2LiveReport(dir: string, report: M2LiveReport, fileStem?: 
     `- 모델 호출: ${safe.modelCalls}`,
     `- 도구 호출: ${safe.toolCalls}`,
     `- 도구: ${safe.toolsUsed.join(', ') || '없음'}`,
+    `- 검증 구분: ${safe.verificationKind ?? (safe.mode === 'live' ? 'live' : 'mock-only')}`,
+    ...(safe.scenario === 'L3'
+      ? [
+        `- LIVE L3 검증: ${safe.liveL3Verification ?? (safe.mode === 'live' ? safe.verdict : 'NOT TESTED')}`,
+        `- MOCK L3 검증: ${safe.mockL3Verification ?? (safe.mode === 'mock' ? safe.verdict : 'mock-only')}`,
+        ...(safe.classroomLookups ?? []).map((row) => `- 학습방 조회: 과정 ${row.courseId} 진도 ${row.progressPercent === null ? 'null' : String(row.progressPercent)} 표시 ${row.progressLabel} 출처 ${row.source}`),
+      ]
+      : []),
     `- 근거: ${safe.evidenceSummary}`,
     `- 실패 사유: ${safe.failureReason ?? '없음'}`,
     ...(safe.apiError

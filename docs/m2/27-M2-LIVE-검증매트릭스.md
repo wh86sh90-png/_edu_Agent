@@ -1,7 +1,7 @@
 # M2 LIVE 검증 매트릭스
 
 - 작성: 2026-12-31 (KST)
-- 갱신: 2027-01-02 (KST) — MacBook LIVE L2 사용자 보고 PASS 기록 및 LIVE L3 준비
+- 갱신: 2027-01-02 (KST) — LIVE L3 진도 판정 보완. MOCK 검증과 LIVE L3 NOT TESTED 를 구분
 - 환경: Linux Cloud VM과 사용자 MacBook. 결과는 환경별로 구분한다.
 - 결과 표기: PASS, FAIL, BLOCKED, NOT TESTED
 - MacBook MOCK 검증 기준 커밋: `fa6840221c3ab70b8dc294ce04982da300a15a92`
@@ -20,11 +20,11 @@
 | --- | --- | --- | --- |
 | M2-LIVE-LNX-MOCK-L1 | 닫힌 게이트 MOCK L1 | PASS | 사용자 스크립트 MOCK L1. 유료 요청 0, 비용 0 |
 | M2-LIVE-LNX-MOCK-L2 | 닫힌 게이트 MOCK L2 | PASS | 사용자 스크립트 MOCK L2. 유료 요청 0, 비용 0 |
-| M2-LIVE-LNX-MOCK-L3 | 닫힌 게이트 MOCK L3 | PASS | 사용자 스크립트 MOCK L3. 유료 요청 0, 비용 0. MacBook LIVE L3 실측이 아님 |
+| M2-LIVE-LNX-MOCK-L3 | 닫힌 게이트 MOCK L3 | PASS | 사용자 스크립트 MOCK L3. 모의 기관 `P-201` 기대 `null`을 `미확인`으로 조회. 유료 요청 0, 비용 0. mock-only. MacBook LIVE L3 실측이 아님 |
 | M2-LIVE-LNX-MOCK-L4 | 닫힌 게이트 MOCK L4 | PASS | 사용자 스크립트 MOCK L4. 유료 요청 0, 비용 0 |
 | M2-LIVE-LNX-SETTLE | 로컬 모의 응답 정산 L1 | PASS | `scripts/m2-live-script-check.mjs`. `127.0.0.1` 모의 서버만 사용. 실제 OpenAI 호출 0 |
 | M2-LIVE-LNX-SETTLE-L2 | 로컬 모의 응답 정산 L2 | PASS | 같은 스크립트. L1 PASS 기록 후 모의 응답 L2. 실제 OpenAI 호출 0. MacBook LIVE L2 실측이 아님 |
-| M2-LIVE-LNX-SETTLE-L3 | 로컬 모의 응답 정산 L3 | PASS | 같은 스크립트. L1·L2 PASS 기록 후 모의 응답 L3. `lookup_my_progress`. 실제 OpenAI 호출 0. MacBook LIVE L3 실측이 아님 |
+| M2-LIVE-LNX-SETTLE-L3 | 로컬 모의 응답 정산 L3 | PASS | 같은 스크립트. L1·L2 PASS 기록 후 모의 응답 L3. `lookup_my_progress`. `P-201` 기대 `null`/`미확인`. 실제 OpenAI 호출 0. MacBook LIVE L3 실측이 아님 |
 | M2-LIVE-LNX-LIVE-REFUSE | 리눅스 LIVE 거부 | PASS | `--live` 는 MacBook 제한으로 호출 전에 거부. L2·L3 LIVE도 리눅스에서 거부. L4 LIVE는 현재 대상이 아니라 거부 |
 | M2-LIVE-L1 | LIVE L1 | NOT TESTED | Linux에서는 LIVE를 실행하지 않음. MacBook 사용자 보고와 구분 |
 | M2-LIVE-L2 | LIVE L2 | NOT TESTED | Linux에서는 LIVE를 실행하지 않음. MacBook 사용자 보고 PASS와 구분 |
@@ -60,7 +60,8 @@ LIVE L1 1차 FAIL은 이력으로 남긴다. 2차 PASS가 1차 FAIL을 지우지
 - MacBook LIVE L1 2차: 사용자 보고 PASS(커밋 `0bed938`). 실제 API 호출 2, 모델 호출 2, 도구 호출 1. 입력 944, 출력 106. 이번 실행 비용 $0.000149. M2 누적 4회, 예산 반영액 $0.000824. 정산 $0.000200, 기존 미정산 예약 1건 $0.000624 유지, 신규 미정산 0.
 - MacBook LIVE L2: 사용자 보고 PASS(기준 커밋 `47d03a2`). 실제 API 호출 2, 모델 호출 2, 도구 호출 1, `search_recognized_courses`, P-201 인정 과정 연결. 입력 983, 출력 60. 이번 실행 비용 $0.000130. API 오류 없음. Electron 정상 종료, 게이트 잠금, 보고서와 예산 일치. M1 예산 파일 불변. 기존 미정산 예약 ID·금액 불변, 신규 미정산 0. M2 누적 6회/$0.000954. 정산 $0.000330, 미정산 예약 1건/$0.000624.
 - M1 예산: 116회 / $0.013514 유지. 이 준비에서 초기화하지 않음.
-- LIVE L3: NOT TESTED. 이번 준비에서 MacBook LIVE L3를 실행하지 않음.
+- LIVE L3: NOT TESTED. 이번 준비에서 MacBook LIVE L3를 실행하지 않음. MOCK L3 검증과 구분한다.
+- L3 판정: 모의 기관 `P-201` 기대 진도 `null`은 `미확인`. 기대 `null`에 `0%`가 나오면 FAIL. 확인된 0%는 별도 모의 사례. 관련 조회 결과 전부 일치. 보고서에는 과정 ID, 진도율, 표시문, 출처를 남긴다.
 - LIVE L4~L16: NOT TESTED. 코드가 거부.
 - 실제 기관 접속: BLOCKED
 - 실제 수강 신청: BLOCKED

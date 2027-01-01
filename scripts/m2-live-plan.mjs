@@ -108,7 +108,14 @@ export function liveReservationsPreserved(before, after) {
   return beforeIds.every((id) => Object.prototype.hasOwnProperty.call(right, id) && right[id] === left[id]);
 }
 
-export function liveL3ProgressAccurate(course) {
+/** seed portal-a / learner-a 학습방. P-201 기대 진도는 null(미확인)이다. */
+export const M2_L3_MOCK_CLASSROOM_PROGRESS = { 'P-201': null };
+
+export function mockL3ExpectedClassroomProgress(overrides) {
+  return { ...M2_L3_MOCK_CLASSROOM_PROGRESS, ...(overrides ?? {}) };
+}
+
+export function liveL3ProgressLabelConsistent(course) {
   const percent = course?.browserProgressPercent;
   const label = course?.browserProgressLabel;
   if (percent === undefined) return false;
@@ -117,12 +124,44 @@ export function liveL3ProgressAccurate(course) {
   return label === `${percent}%`;
 }
 
+export function liveL3ProgressAccurate(course, expectedPercent) {
+  if (!liveL3ProgressLabelConsistent(course)) return false;
+  if (expectedPercent === null) {
+    return course?.browserProgressPercent === null && course?.browserProgressLabel === '미확인';
+  }
+  if (typeof expectedPercent !== 'number' || !Number.isFinite(expectedPercent)) return false;
+  return course?.browserProgressPercent === expectedPercent && course?.browserProgressLabel === `${expectedPercent}%`;
+}
+
+export function liveL3ClassroomLookups(courses, source) {
+  return (courses ?? [])
+    .filter((course) => Boolean(course?.externalCourseId) && Boolean(course?.browserProgressLabel))
+    .map((course) => ({
+      courseId: course.externalCourseId,
+      progressPercent: course.browserProgressPercent === undefined ? null : course.browserProgressPercent,
+      progressLabel: course.browserProgressLabel,
+      source,
+    }));
+}
+
 export function liveL3EvidenceOk(input) {
-  return (input.toolsUsed ?? []).includes('lookup_my_progress')
-    && (input.lookupIds ?? []).length > 0
-    && input.source === 'mock'
-    && input.officialRecordsUnchanged === true
-    && (input.courses ?? []).some((course) => liveL3ProgressAccurate(course));
+  if (!(input.toolsUsed ?? []).includes('lookup_my_progress')) return false;
+  if ((input.lookupIds ?? []).length === 0) return false;
+  if (input.source !== 'mock') return false;
+  if (input.officialRecordsUnchanged !== true) return false;
+  const expected = input.expectedProgress ?? mockL3ExpectedClassroomProgress();
+  const courses = input.courses ?? [];
+  const relevant = liveL3ClassroomLookups(courses, input.source);
+  if (relevant.length === 0) return false;
+  const expectedIds = Object.keys(expected);
+  if (expectedIds.length === 0) return false;
+  if (!expectedIds.every((id) => relevant.some((row) => row.courseId === id))) return false;
+  return relevant.every((row) => {
+    if (!Object.prototype.hasOwnProperty.call(expected, row.courseId)) return false;
+    const course = courses.find((item) => item.externalCourseId === row.courseId);
+    if (!course) return false;
+    return liveL3ProgressAccurate(course, expected[row.courseId]);
+  });
 }
 
 export function scenarioLivePassState(ledger, scenario) {

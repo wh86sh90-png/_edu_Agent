@@ -36,6 +36,15 @@ for (const scenario of ['L1', 'L2', 'L3', 'L4']) {
   if (report.verdict !== 'PASS' || report.requests !== 0 || report.paidCalls !== 0) {
     throw new Error(`MOCK ${scenario} 판정 또는 유료 요청이 올바르지 않습니다`);
   }
+  if (scenario === 'L3') {
+    const lookup = (report.classroomLookups ?? [])[0];
+    if (report.verificationKind !== 'mock-only' || report.liveL3Verification !== 'NOT TESTED' || report.mockL3Verification !== 'PASS') {
+      throw new Error('MOCK L3 보고서가 LIVE 검증과 구분되지 않았습니다');
+    }
+    if (!lookup || lookup.courseId !== 'P-201' || lookup.progressPercent !== null || lookup.progressLabel !== '미확인' || lookup.source !== 'mock') {
+      throw new Error('MOCK L3 보고서의 과정 ID·진도·표시·출처가 모의 기관 P-201 기대값과 다릅니다');
+    }
+  }
   if (report.electronExited !== true || report.gateClosedAfter !== true) {
     throw new Error(`MOCK ${scenario} 종료 확인이 빠졌습니다`);
   }
@@ -221,6 +230,10 @@ if (l3Settled.status !== 0) {
 const l3Report = JSON.parse(readFileSync(join(l3Out, 'L3-live.json'), 'utf8'));
 if (l3Report.verdict !== 'PASS' || l3Report.requests < 1 || !(l3Report.toolsUsed ?? []).includes('lookup_my_progress')) {
   throw new Error('모의 응답 L3 판정 또는 학습방 도구가 올바르지 않습니다');
+}
+const l3Lookup = (l3Report.classroomLookups ?? [])[0];
+if (!l3Lookup || l3Lookup.courseId !== 'P-201' || l3Lookup.progressPercent !== null || l3Lookup.progressLabel !== '미확인' || l3Lookup.source !== 'mock') {
+  throw new Error('모의 응답 L3 보고서의 학습방 진도가 모의 기관 P-201 기대값과 다릅니다');
 }
 const paidAfterL3 = requests;
 const l4Live = await run(

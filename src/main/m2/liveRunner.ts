@@ -12,8 +12,10 @@ import {
   assertPlanBudget,
   assertPriorLivePassedForL3,
   assertSingleScenario,
+  liveL3ClassroomLookups,
   liveL3EvidenceOk,
   liveNoNewUnsettled,
+  mockL3ExpectedClassroomProgress,
   livePassAllowed,
   liveReservationsPreserved,
   liveRerunApproved,
@@ -27,6 +29,7 @@ import {
 } from './livePlan';
 import {
   blockedM2LiveReport,
+  l3VerificationFields,
   reservedMicroUsd,
   settledCostUsd,
   writeM2LiveReport,
@@ -54,6 +57,8 @@ export interface M2LiveRunOptions {
   liveLedgerPath?: string;
   /** 시험 전용. 실행 후 예산 파일을 바꿔 L3 예약 불변 판정을 검증한다. */
   mutateBudgetAfterRunForTest?: (budgetFile: string) => void;
+  /** 시험 전용. MOCK 학습방 진도를 바꾼다. LIVE 경로에서는 무시한다. */
+  mockClassroomProgressForTest?: { courseId: string; progressPercent: number | null };
 }
 
 interface BudgetSnap {
@@ -203,7 +208,11 @@ function sameSnap(path: string | undefined, before: Buffer | null | undefined): 
   return after !== null && before.equals(after);
 }
 
-function judge(id: M2FirstLiveScenarioId, answer: { status: string; evidence: { topics: Array<{ title: string; progressLabel: string }>; courses: Array<{ externalCourseId: string; linkedCourseId: string | null; browserProgressPercent?: number | null; browserProgressLabel: string | null }>; lookupIds: string[]; source: string; officialRecordsUnchanged: boolean } | null; toolsUsed: string[] }): { verdict: M2LiveVerdict; summary: string } {
+function judge(
+  id: M2FirstLiveScenarioId,
+  answer: { status: string; evidence: { topics: Array<{ title: string; progressLabel: string }>; courses: Array<{ externalCourseId: string; linkedCourseId: string | null; browserProgressPercent?: number | null; browserProgressLabel: string | null }>; lookupIds: string[]; source: string; officialRecordsUnchanged: boolean } | null; toolsUsed: string[] },
+  expectedProgress?: Record<string, number | null>,
+): { verdict: M2LiveVerdict; summary: string } {
   const evidence = answer.evidence;
   if (answer.status !== 'SUCCEEDED' || !evidence) return { verdict: 'FAIL', summary: '앱이 다시 읽은 성공 근거가 없습니다' };
   if (!evidence.officialRecordsUnchanged) return { verdict: 'FAIL', summary: '조회가 공식 실적을 바꿨습니다' };
@@ -225,8 +234,9 @@ function judge(id: M2FirstLiveScenarioId, answer: { status: string; evidence: { 
       source: evidence.source,
       officialRecordsUnchanged: evidence.officialRecordsUnchanged,
       courses: evidence.courses,
+      expectedProgress: expectedProgress ?? mockL3ExpectedClassroomProgress(),
     });
-    return ok ? { verdict: 'PASS', summary: '학습방 진도를 확인했습니다. 미확인과 확인된 0%를 구분하고 공식 실적은 유지했습니다' } : { verdict: 'FAIL', summary: '학습방 조회 근거가 없거나 진도 판정이 미확인과 확인된 0%를 구분하지 못했습니다' };
+    return ok ? { verdict: 'PASS', summary: '학습방 진도를 확인했습니다. 미확인과 확인된 0%를 구분하고 공식 실적은 유지했습니다' } : { verdict: 'FAIL', summary: '학습방 조회 근거가 없거나 조회 진도가 모의 기관 기대값과 맞지 않습니다' };
   }
   const linked = evidence.courses.some((c) => c.externalCourseId === 'P-201' && c.linkedCourseId === 'course-portal-a-p201-2026');
   const status = evidence.topics.some((t) => t.title === '개인정보 보호 교육');
@@ -349,9 +359,22 @@ export async function runM2LiveScenario(opts: M2LiveRunOptions): Promise<M2LiveR
       await browser.launch(learner.sessionId, 11, plan.institutionId);
       await browser.beginLogin(learner.sessionId, 11);
       await browser.mockLogin(learner.sessionId, 11);
+      if (!opts.live && scenario === 'L3' && opts.mockClassroomProgressForTest) {
+        browser.setMockProgressForTest(
+          plan.institutionId,
+          'learner-a',
+          opts.mockClassroomProgressForTest.courseId,
+          opts.mockClassroomProgressForTest.progressPercent,
+        );
+      }
     }
+    const expectedProgress = mockL3ExpectedClassroomProgress(
+      !opts.live && opts.mockClassroomProgressForTest
+        ? { [opts.mockClassroomProgressForTest.courseId]: opts.mockClassroomProgressForTest.progressPercent }
+        : undefined,
+    );
     const answer = await agent.ask(learner.sessionId, 11, plan.request);
-    const judged = judge(scenario, answer);
+    const judged = judge(scenario, answer, expectedProgress);
     opts.mutateBudgetAfterRunForTest?.(budgetFile);
     const after = readBudget(budgetFile);
     const requestDelta = after.requests - before.requests;
@@ -405,6 +428,9 @@ export async function runM2LiveScenario(opts: M2LiveRunOptions): Promise<M2LiveR
       m2BudgetAccumulated,
       budgetDelta: delta,
       paidCalls: paid,
+      ...(scenario === 'L3'
+        ? { classroomLookups: liveL3ClassroomLookups(answer.evidence?.courses, answer.evidence?.source ?? 'mock') }
+        : {}),
     };
     if (!m1BudgetUnchanged) report.evidenceSummary = 'M1 예산 파일이 바뀌었습니다';
     if (opts.live && !m2BudgetAccumulated) report.evidenceSummary = 'M2 예산이 누적되지 않았거나 초기화되었습니다';
@@ -423,6 +449,7 @@ export async function runM2LiveScenario(opts: M2LiveRunOptions): Promise<M2LiveR
       report.evidenceSummary = '최종 예산 파일과 보고서 누적값이 일치하지 않습니다';
       report.budgetDelta.matchesReport = false;
     }
+    Object.assign(report, l3VerificationFields({ scenario, mode, verdict: report.verdict }));
     writeM2LiveReport(opts.outDir, report);
     const attempted = opts.live || report.verdict === 'PASS';
     writeLedger(opts, mode, {
@@ -453,6 +480,7 @@ export async function runM2LiveScenario(opts: M2LiveRunOptions): Promise<M2LiveR
       report.evidenceSummary = '최종 예산 파일과 보고서 누적값이 일치하지 않습니다';
       report.budgetDelta.matchesReport = false;
     }
+    Object.assign(report, l3VerificationFields({ scenario, mode, verdict: report.verdict }));
     writeM2LiveReport(opts.outDir, report);
     writeLedger(opts, mode, {
       running: null,

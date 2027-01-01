@@ -26,8 +26,10 @@ import {
   assertSingleScenario,
   assertTestMockOpenAi,
   ledgerName,
+  liveL3ClassroomLookups,
   liveL3EvidenceOk,
   liveNoNewUnsettled,
+  mockL3ExpectedClassroomProgress,
   livePassAllowed,
   liveReservationsPreserved,
   liveRerunApproved,
@@ -219,6 +221,13 @@ function writeReport(outDir, report, stem) {
     ...report,
     evidenceSummary: redact(report.evidenceSummary),
     failureReason: report.failureReason ? redact(report.failureReason) : null,
+    verificationKind: report.verificationKind ?? (report.mode === 'live' ? 'live' : 'mock-only'),
+    ...(report.scenario === 'L3'
+      ? {
+        liveL3Verification: report.liveL3Verification ?? (report.mode === 'live' ? report.verdict : 'NOT TESTED'),
+        mockL3Verification: report.mockL3Verification ?? (report.mode === 'mock' ? report.verdict : 'mock-only'),
+      }
+      : {}),
     apiError: report.apiError
       ? {
         ...report.apiError,
@@ -252,6 +261,14 @@ function writeReport(outDir, report, stem) {
     `- 모델 호출: ${safe.modelCalls}`,
     `- 도구 호출: ${safe.toolCalls}`,
     `- 도구: ${(safe.toolsUsed ?? []).join(', ') || '없음'}`,
+    `- 검증 구분: ${safe.verificationKind ?? (safe.mode === 'live' ? 'live' : 'mock-only')}`,
+    ...(safe.scenario === 'L3'
+      ? [
+        `- LIVE L3 검증: ${safe.liveL3Verification ?? (safe.mode === 'live' ? safe.verdict : 'NOT TESTED')}`,
+        `- MOCK L3 검증: ${safe.mockL3Verification ?? (safe.mode === 'mock' ? safe.verdict : 'mock-only')}`,
+        ...(safe.classroomLookups ?? []).map((row) => `- 학습방 조회: 과정 ${row.courseId} 진도 ${row.progressPercent === null ? 'null' : String(row.progressPercent)} 표시 ${row.progressLabel} 출처 ${row.source}`),
+      ]
+      : []),
     `- 근거: ${safe.evidenceSummary}`,
     `- 실패 사유: ${safe.failureReason ?? '없음'}`,
     ...mdApi,
@@ -264,6 +281,16 @@ function writeReport(outDir, report, stem) {
     `- 보고서와 예산 차이 일치: ${safe.budgetDelta.matchesReport ? '예' : '아니오'}`,
     '',
   ].join('\n'), { mode: 0o600 });
+}
+
+function l3VerificationFields(scenario, reportMode, verdict) {
+  const verificationKind = reportMode === 'live' ? 'live' : 'mock-only';
+  if (scenario !== 'L3') return { verificationKind };
+  return {
+    verificationKind,
+    liveL3Verification: reportMode === 'live' ? verdict : 'NOT TESTED',
+    mockL3Verification: reportMode === 'mock' ? verdict : 'mock-only',
+  };
 }
 
 function blockedReport(scenario, reason, verdict = 'BLOCKED') {
@@ -287,6 +314,7 @@ function blockedReport(scenario, reason, verdict = 'BLOCKED') {
     m2BudgetAccumulated: false,
     budgetDelta: emptyDelta(),
     paidCalls: 0,
+    ...l3VerificationFields(scenario, mode, verdict),
   };
 }
 
@@ -312,8 +340,9 @@ function judge(id, answer) {
       source: evidence.source,
       officialRecordsUnchanged: evidence.officialRecordsUnchanged,
       courses: evidence.courses ?? [],
+      expectedProgress: mockL3ExpectedClassroomProgress(),
     });
-    return ok ? { verdict: 'PASS', summary: '학습방 진도를 확인했습니다. 미확인과 확인된 0%를 구분하고 공식 실적은 유지했습니다' } : { verdict: 'FAIL', summary: '학습방 조회 근거가 없거나 진도 판정이 미확인과 확인된 0%를 구분하지 못했습니다' };
+    return ok ? { verdict: 'PASS', summary: '학습방 진도를 확인했습니다. 미확인과 확인된 0%를 구분하고 공식 실적은 유지했습니다' } : { verdict: 'FAIL', summary: '학습방 조회 근거가 없거나 조회 진도가 모의 기관 기대값과 맞지 않습니다' };
   }
   const linked = evidence.courses?.some((c) => c.externalCourseId === 'P-201' && c.linkedCourseId === 'course-portal-a-p201-2026');
   const status = evidence.topics?.some((t) => t.title === '개인정보 보호 교육');
@@ -514,6 +543,9 @@ async function main() {
       budgetDelta: budgetDeltaOf(before, after, mode === 'live' ? requestDelta === paid : requestDelta === 0 && paid === 0),
       paidCalls: paid,
       maxModelCalls: M2_SCENARIO_MAX[scenario],
+      ...(scenario === 'L3'
+        ? { classroomLookups: liveL3ClassroomLookups(answer.evidence?.courses, answer.evidence?.source ?? 'mock') }
+        : {}),
     };
     if (!report.budgetDelta.matchesReport) report.verdict = 'FAIL';
     if (mode === 'live' && report.verdict === 'PASS' && !livePassAllowed({ paidCalls: paid, modelCalls: answer.modelCalls, scenario })) {
@@ -612,6 +644,7 @@ async function main() {
     report.verdict = 'FAIL';
     report.evidenceSummary = liveNoNewUnsettled(report.budgetDelta) ? '기존 미정산 예약 ID 또는 금액이 바뀌었습니다' : '신규 미정산 예약이 발생했습니다';
   }
+  Object.assign(report, l3VerificationFields(scenario, mode, report.verdict));
 
   const attempted = mode === 'live' || report.verdict === 'PASS';
   writeLedger(outDir, {
