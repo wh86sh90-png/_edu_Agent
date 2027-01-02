@@ -120,6 +120,41 @@ describe('에이전트 통합 (MOCK, 실제 API 호출 없음)', () => {
     expect((await h.sc.state()).enrollments.some((e) => e.courseId === 'C-101')).toBe(false);
   });
 
+  it('승인 이력 기록이 늦어도 제어권 인수 무효화와 사용자 거부를 모델에 구분해 전달한다', async () => {
+    const enroll = SCENARIOS.A.steps.slice(3, 6);
+    const steps: ScriptStep[] = [...SCENARIOS.A.steps.slice(0, 6), ...enroll, { text: '신청이 거부되어 종료합니다.' }];
+    h = await openHarness(steps);
+    const originalEvent = h.history.event.bind(h.history);
+    h.history.event = async (e) => {
+      if (e.type === 'approval') await new Promise((r) => setTimeout(r, 80));
+      return originalEvent(e);
+    };
+    const requests: string[] = [];
+    const stream = h.model.stream.bind(h.model);
+    h.model.stream = async function* (req) {
+      requests.push(JSON.stringify(req.turns));
+      yield* stream(req);
+    };
+    await h.agent.start(SCENARIOS.D.request, SCENARIOS.D.goal);
+    await waitFor(() => h!.agent.status().pendingApproval?.subject.action === '로그인');
+    h.agent.decide(h.agent.status().pendingApproval!.id, true);
+    await waitFor(() => /수강 신청/.test(h!.agent.status().pendingApproval?.subject.action ?? ''));
+    const original = h.agent.status().pendingApproval!.id;
+    await h.agent.takeOver();
+    expect(h.agent.decide(original, true)).toBe(false);
+    expect(h.agent.status().task?.status).toBe('USER_CONTROL');
+    await h.agent.releaseControl();
+    await waitFor(() => /수강 신청/.test(h!.agent.status().pendingApproval?.subject.action ?? ''));
+    const renewed = h.agent.status().pendingApproval!.id;
+    expect(renewed).not.toBe(original);
+    expect(h.agent.decide(renewed, false)).toBe(true);
+    expect(await waitDone(h)).toBe('FAILED');
+    expect(h.agent.status().task?.enrollmentApproval).toEqual({ count: 2, last: 'rejected' });
+    expect(requests.some((r) => r.includes('제어권을 인수하여 기존 승인 요청이 무효화되었습니다'))).toBe(true);
+    expect(requests.at(-1)).toContain('사용자가 승인하지 않았습니다');
+    expect((await h.sc.state()).enrollments.some((e) => e.courseId === 'C-101')).toBe(false);
+  });
+
   it('시나리오 E: 이수증 PDF 다운로드를 파일로 확인한다', async () => {
     h = await openHarness(SCENARIOS.E.steps);
     const stop = autoDecide(h, true);

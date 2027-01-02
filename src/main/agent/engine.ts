@@ -715,10 +715,13 @@ export class AgentEngine {
         subject,
         requestedAt: new Date().toISOString(),
         resolve: (approved) => {
+          // 이력 기록은 비동기다. 제어권 반환이 그 사이에 일어나면 cancelReason 이 지워지므로, 결정 시점의 취소 사유를 고정한다.
+          const stopRequested = this.stopRequested;
+          const cancelReason = this.cancelReason;
           void (async () => {
             await this.d.history.event({ taskId: task.id, type: 'approval', summary: `${approved ? '승인' : '거부'}: ${subject.action} / 대상 ${subject.target}` });
             if (subject.action === '로그인') {
-              const userRejected = !approved && !this.stopRequested && this.cancelReason !== 'timeout' && this.cancelReason !== 'pause' && this.cancelReason !== 'takeover';
+              const userRejected = !approved && !stopRequested && cancelReason !== 'timeout' && cancelReason !== 'pause' && cancelReason !== 'takeover';
               this.loginRejected = userRejected;
             }
             const held = task.status === 'PAUSED' || task.status === 'USER_CONTROL' || this.stopRequested || this.suppressRun || this.taskTimedOut();
@@ -728,8 +731,8 @@ export class AgentEngine {
                 ? { approved: true, reason: '' }
                 : {
                     approved: false,
-                    reason: this.stopRequested ? '작업이 중단되었습니다' : '사용자가 승인하지 않았습니다',
-                    invalidatedByTakeover: !this.stopRequested && this.cancelReason === 'takeover',
+                    reason: stopRequested ? '작업이 중단되었습니다' : '사용자가 승인하지 않았습니다',
+                    invalidatedByTakeover: !stopRequested && cancelReason === 'takeover',
                   },
             );
           })();
